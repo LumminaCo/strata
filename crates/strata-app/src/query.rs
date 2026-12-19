@@ -14,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    AppService, CatalogScope, RunEvent, RunMode, RunRequest, Session, Target, elapsed_ms,
-    inspection,
+    AppService, CacheMode, CachedQueryResult, CatalogScope, PendingCache, QueryCacheKey, RunEvent,
+    RunMode, RunRequest, Session, Target, elapsed_ms, inspection,
 };
 
 const MAX_BATCH: usize = 500;
@@ -101,13 +101,14 @@ impl AppService {
     {
         let session = self.session(request.session_id).await?;
         let settings = self.engine.config().settings;
+        let dialect = crate::inspection::dialect(session.kind);
         let plan = plan(
             &request.text,
             request.target,
             request.mode,
             settings.blank_line_delimiter,
             session.production && settings.confirm_production,
-            crate::inspection::dialect(session.kind),
+            dialect,
         )?;
         if plan.confirmation.is_some() && !request.confirmed {
             return Err(CoreError::config("Confirm this query before running it"));
@@ -128,14 +129,58 @@ impl AppService {
             }
             control.active = Some((request.run_id, cancel.clone()));
         }
+        *session.pending_cache.lock().await = None;
 
         let started = Instant::now();
         let started_at = strata_engine::now_ms();
+        let cache_ttl = if settings.query_cache_enabled {
+            Duration::from_secs(u64::from(settings.query_cache_ttl_s))
+        } else {
+            Duration::ZERO
+        };
+        let cache_max_bytes = (settings.query_cache_max_mb as usize).saturating_mul(1024 * 1024);
+        let bypass_cache = request.bypass_cache.unwrap_or(false);
+        let transaction_open = self
+            .engine
+            .core()
+            .transaction_open(request.session_id)
+            .await
+            .unwrap_or(false);
+        let cache_mode = match request.mode {
+            RunMode::Statement => Some(CacheMode::Statement),
+            RunMode::Explain => Some(CacheMode::Explain),
+            RunMode::Script => None,
+        };
+        let cache_key = if !cache_ttl.is_zero()
+            && !transaction_open
+            && plan.spans.len() == 1
+            && plan.spans[0].repeat == 1
+            && let Some(mode) = cache_mode
+            && let Ok(raw_sql) = slice(&request.text, plan.spans[0].start, plan.spans[0].end)
+            && let Some(normalized_sql) = strata_sql::cache_key_sql(raw_sql, dialect)
+            && let Ok(limits) = self.engine.core().session_limits(request.session_id).await
+            && let Ok(resolution_path) =
+                self.engine.core().resolution_path(request.session_id).await
+        {
+            Some(QueryCacheKey {
+                connection_id: session.connection_id,
+                database: session.database.read().await.clone(),
+                resolution_path,
+                mode,
+                row_cap: limits.row_cap,
+                sql: normalized_sql,
+            })
+        } else {
+            None
+        };
+
         let mut recorded_sql = Vec::new();
         let mut rows = 0_u32;
         let mut next_result_index = 0;
         let mut statements = 0;
         let mut explain_mode = false;
+        let mut served_from_cache: Option<u32> = None;
+        let mut captured_result: Option<CapturedResult> = None;
         let run = async {
             check_cancel(&cancel)?;
             if request.keep_results.unwrap_or(false) {
@@ -145,6 +190,83 @@ impl AppService {
                     .await?;
             } else {
                 self.engine.core().clear_results(request.session_id).await?;
+            }
+            if !bypass_cache
+                && let Some(key) = &cache_key
+                && let Some(hit) = self.query_cache.get(key, cache_ttl).await
+            {
+                let span = &plan.spans[0];
+                let (cursor_id, mut preview_rows) = self
+                    .engine
+                    .core()
+                    .load_cached_result(
+                        request.session_id,
+                        hit.result.columns.clone(),
+                        hit.result.rows.clone(),
+                        hit.result.capped,
+                    )
+                    .await?;
+                let total_rows = preview_rows.len();
+                send(
+                    &emit,
+                    RunEvent::StatementStart {
+                        index: 0,
+                        span: [span.start, span.end],
+                    },
+                )
+                .await?;
+                let mut rest = if preview_rows.len() > MAX_BATCH {
+                    preview_rows.split_off(MAX_BATCH)
+                } else {
+                    Vec::new()
+                };
+                send(
+                    &emit,
+                    RunEvent::ResultStart {
+                        cursor_id,
+                        result_index: 0,
+                        columns: hit.result.columns.clone(),
+                        rows: wire_rows(preview_rows),
+                        cached_at: Some(hit.cached_at_ms),
+                        cache_expires_at: Some(hit.expires_at_ms),
+                        original_elapsed_ms: Some(hit.result.original_elapsed_ms),
+                    },
+                )
+                .await?;
+                while !rest.is_empty() {
+                    let take = rest.len().min(MAX_BATCH);
+                    let chunk: Vec<_> = rest.drain(..take).collect();
+                    send(
+                        &emit,
+                        RunEvent::Rows {
+                            cursor_id,
+                            rows: wire_rows(chunk),
+                        },
+                    )
+                    .await?;
+                }
+                for (level, text) in &hit.result.messages {
+                    send(
+                        &emit,
+                        RunEvent::Message {
+                            level: level.clone(),
+                            text: text.clone(),
+                        },
+                    )
+                    .await?;
+                }
+                send(
+                    &emit,
+                    RunEvent::ResultEnd {
+                        cursor_id,
+                        fetched: total_rows,
+                        capped: hit.result.capped,
+                    },
+                )
+                .await?;
+                statements = 1;
+                served_from_cache = Some(hit.result.original_elapsed_ms);
+                return Ok(());
             }
             if matches!(request.mode, RunMode::Explain) && session.kind == DbKind::SqlServer {
                 self.engine
@@ -179,7 +301,7 @@ impl AppService {
                 recorded_sql.push(strata_sql::history_sql(sql).to_owned());
                 for _ in 0..span.repeat {
                     check_cancel(&cancel)?;
-                    let fetched = self
+                    let outcome = self
                         .stream_statement(
                             &session,
                             Statement {
@@ -197,7 +319,10 @@ impl AppService {
                             &emit,
                         )
                         .await?;
-                    rows = rows.saturating_add(fetched);
+                    rows = rows.saturating_add(outcome.rows);
+                    if cache_key.is_some() {
+                        captured_result = outcome.captured;
+                    }
                 }
                 statements += 1;
                 if span.kind_hint == StmtClass::Session
@@ -214,6 +339,21 @@ impl AppService {
                         },
                     )
                     .await?;
+                }
+                if !matches!(request.mode, RunMode::Explain)
+                    && matches!(
+                        span.kind_hint,
+                        StmtClass::Write
+                            | StmtClass::Ddl
+                            | StmtClass::TxControl
+                            | StmtClass::Procedural
+                            | StmtClass::Unknown
+                    )
+                {
+                    let db = session.database.read().await.clone();
+                    self.query_cache
+                        .invalidate_database(session.connection_id, &db)
+                        .await;
                 }
                 if span.kind_hint == StmtClass::Ddl && !matches!(request.mode, RunMode::Explain) {
                     self.metadata
@@ -245,6 +385,51 @@ impl AppService {
         if matches!(run, Err(CoreError::Cancelled)) {
             let _ = self.engine.core().stop(request.session_id).await;
         }
+        if run.is_ok()
+            && served_from_cache.is_none()
+            && let (Some(key), Some(captured)) = (cache_key, captured_result)
+        {
+            let tx_still_open = self
+                .engine
+                .core()
+                .transaction_open(request.session_id)
+                .await
+                .unwrap_or(false);
+            if !tx_still_open {
+                if captured.exhausted {
+                    if let Ok(Some(snapshot)) = self
+                        .engine
+                        .core()
+                        .snapshot_result(request.session_id, captured.cursor_id)
+                        .await
+                    {
+                        self.query_cache
+                            .put(
+                                key,
+                                CachedQueryResult {
+                                    columns: captured.columns,
+                                    rows: snapshot.rows,
+                                    capped: snapshot.capped,
+                                    messages: captured.messages,
+                                    original_elapsed_ms: elapsed_ms(started),
+                                    cached_at_ms: strata_engine::now_ms(),
+                                },
+                                cache_ttl,
+                                cache_max_bytes,
+                            )
+                            .await;
+                    }
+                } else {
+                    *session.pending_cache.lock().await = Some(PendingCache {
+                        cursor_id: captured.cursor_id,
+                        key,
+                        columns: captured.columns,
+                        messages: captured.messages,
+                        started,
+                    });
+                }
+            }
+        }
         {
             let mut control = session.control.lock().await;
             if control.cancelled == Some(request.run_id) {
@@ -257,7 +442,8 @@ impl AppService {
             Err(CoreError::Cancelled) => HistoryStatus::Cancelled,
             Err(_) => HistoryStatus::Error,
         };
-        if !recorded_sql.is_empty()
+        if served_from_cache.is_none()
+            && !recorded_sql.is_empty()
             && self
                 .engine
                 .record_history(HistoryEntry {
@@ -305,6 +491,8 @@ impl AppService {
             RunEvent::Done {
                 elapsed_ms: elapsed_ms(started),
                 statements,
+                from_cache: served_from_cache.map(|_| true),
+                original_elapsed_ms: served_from_cache,
             },
         )
         .await
@@ -321,6 +509,18 @@ struct Statement<'a> {
     cancel: &'a CancellationToken,
 }
 
+struct CapturedResult {
+    cursor_id: Uuid,
+    columns: Vec<ColumnMeta>,
+    messages: Vec<(String, String)>,
+    exhausted: bool,
+}
+
+struct StreamOutcome {
+    rows: u32,
+    captured: Option<CapturedResult>,
+}
+
 impl AppService {
     async fn stream_statement<F, Fut>(
         &self,
@@ -328,7 +528,7 @@ impl AppService {
         statement: Statement<'_>,
         next_result_index: &mut usize,
         emit: &F,
-    ) -> Result<u32>
+    ) -> Result<StreamOutcome>
     where
         F: Fn(RunEvent) -> Fut,
         Fut: Future<Output = bool>,
@@ -346,10 +546,13 @@ impl AppService {
         // Publish the first row immediately. Subsequent events amortize IPC overhead.
         let mut batch = core.run_batch(session, sql, 1, Some(cancel)).await?;
         let mut total = 0_u32;
+        let mut result_sets = 0_usize;
+        let mut captured: Option<CapturedResult> = None;
         'results: loop {
             let cursor_id = batch.cursor;
             let has_result = !batch.columns.is_empty();
             if has_result {
+                result_sets += 1;
                 let mut columns = std::mem::take(&mut batch.columns);
                 if !explain
                     && columns.iter().any(|col| col.foreign_key.is_none())
@@ -361,6 +564,16 @@ impl AppService {
                     )
                     .await;
                 }
+                if result_sets == 1 {
+                    captured = Some(CapturedResult {
+                        cursor_id,
+                        columns: columns.clone(),
+                        messages: Vec::new(),
+                        exhausted: false,
+                    });
+                } else {
+                    captured = None;
+                }
                 let rows = wire_rows(std::mem::take(&mut batch.rows));
                 send(
                     emit,
@@ -369,6 +582,9 @@ impl AppService {
                         result_index: *next_result_index,
                         columns,
                         rows,
+                        cached_at: None,
+                        cache_expires_at: None,
+                        original_elapsed_ms: None,
                     },
                 )
                 .await?;
@@ -396,12 +612,20 @@ impl AppService {
                     .await?;
                 }
                 for (level, text) in messages {
+                    if let Some(entry) = captured.as_mut() {
+                        entry.messages.push((level.clone(), text.clone()));
+                    }
                     send(emit, RunEvent::Message { level, text }).await?;
                 }
                 if exhausted {
                     if has_result {
                         if !pause && !next_result {
                             core.retain_result(session, cursor_id).await?;
+                        }
+                        if next_result {
+                            captured = None;
+                        } else if let Some(entry) = captured.as_mut() {
+                            entry.exhausted = true;
                         }
                         send(
                             emit,
@@ -434,11 +658,17 @@ impl AppService {
                             .await?;
                         continue 'results;
                     }
-                    return Ok(total);
+                    return Ok(StreamOutcome {
+                        rows: total,
+                        captured,
+                    });
                 }
                 if pause && fetched >= fetch_size {
                     send(emit, RunEvent::ResultPaused { cursor_id, fetched }).await?;
-                    return Ok(total.saturating_add(fetched.try_into().unwrap_or(u32::MAX)));
+                    return Ok(StreamOutcome {
+                        rows: total.saturating_add(fetched.try_into().unwrap_or(u32::MAX)),
+                        captured,
+                    });
                 }
                 check_cancel(cancel)?;
                 let count = if pause {

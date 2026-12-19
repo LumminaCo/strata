@@ -78,6 +78,7 @@ async fn desktop_streams_scripts_cancels_and_restores_workspace() {
             mode: RunMode::Script,
             confirmed: false,
             keep_results: None,
+            bypass_cache: None,
         },
         |event| {
             frames.lock().unwrap().push(event);
@@ -170,6 +171,7 @@ async fn desktop_streams_scripts_cancels_and_restores_workspace() {
                 mode: RunMode::Script,
                 confirmed: false,
                 keep_results: None,
+                bypass_cache: None,
             },
             |event| {
                 stopped.lock().unwrap().push(event);
@@ -271,6 +273,7 @@ async fn desktop_streams_scripts_cancels_and_restores_workspace() {
                 mode: RunMode::Statement,
                 confirmed: false,
                 keep_results: None,
+                bypass_cache: None,
             },
             |event| {
                 sql_switch.lock().unwrap().push(event);

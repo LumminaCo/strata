@@ -63,6 +63,7 @@ import { ActivitySidebar } from "@/features/activity-sidebar";
 import { CatalogExplorer, type CatalogEntry } from "@/features/catalog-explorer";
 import { CatalogPalette, DatabasePicker, SchemaPicker } from "@/features/catalog-dialogs";
 import { SettingsDialog } from "@/features/settings";
+import { QueryCacheBadge } from "@/features/query-cache-badge";
 import { QueryElapsedTime } from "@/features/query-elapsed-time";
 import {
   QueryNotificationStack,
@@ -1755,6 +1756,17 @@ export function App() {
                         </div>
                         {result && (
                           <div className="result-actions">
+                            {result.cache && (
+                              <QueryCacheBadge
+                                cachedAt={result.cache.cachedAt}
+                                expiresAt={result.cache.expiresAt}
+                                originalElapsedMs={result.cache.originalElapsedMs}
+                                disabled={!!active.busy}
+                                onRefresh={
+                                  result.sourceQuery ? () => data.refreshResult(result) : undefined
+                                }
+                              />
+                            )}
                             <Button
                               variant="outline"
                               size="xs"
@@ -2028,7 +2040,9 @@ export function App() {
         {queryTimer ? (
           (!waitingForResults || schemaActive) && queryTimer
         ) : active.elapsed !== undefined ? (
-          <span>{active.elapsed} ms</span>
+          <span>
+            {active.elapsed} ms{result?.cache ? " (cached)" : ""}
+          </span>
         ) : null}
         {profile?.readOnly && <span>Read-only</span>}
         {active.transaction?.open && <span className="transaction-open">Transaction open</span>}

@@ -193,6 +193,51 @@ describe("result tab activity transitions", () => {
     expect(second.results[2]?.title).toBe("Active users (2)");
     expect(second.selected).toBe("cursor-2");
   });
+
+  it("attaches cache metadata and formats cached completion messages", () => {
+    const running = beginQueryActivity(idle, session, false);
+    const sourceQuery = {
+      text: "SELECT id FROM users",
+      target: { cursor: 0 } as const,
+      mode: "statement" as const,
+    };
+    const withCached = applyResultStart(
+      running,
+      {
+        type: "resultStart",
+        cursorId: "cursor-cached",
+        resultIndex: 0,
+        columns: [column],
+        rows: [[1]],
+        cachedAt: 1_700_000_000_000,
+        cacheExpiresAt: 1_700_000_120_000,
+        originalElapsedMs: 840,
+      },
+      undefined,
+      sourceQuery,
+    );
+    expect(withCached.results[0]?.cache).toEqual({
+      cachedAt: 1_700_000_000_000,
+      expiresAt: 1_700_000_120_000,
+      originalElapsedMs: 840,
+    });
+    expect(withCached.results[0]?.sourceQuery).toEqual(sourceQuery);
+
+    const done = finishQueryActivity(
+      withCached,
+      {
+        type: "done",
+        statements: 1,
+        elapsedMs: 2,
+        fromCache: true,
+        originalElapsedMs: 840,
+      },
+      { keepResults: false, resultSets: 1, cancelled: false },
+    );
+    expect(done.messages.at(-1)?.text).toBe(
+      "1 statements completed · 2 ms (cached · originally 840 ms)",
+    );
+  });
 });
 
 describe("tab file path persistence helper", () => {

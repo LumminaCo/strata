@@ -864,6 +864,52 @@ body[data-tab-dragging="true"] * {
   width: clamp(120px, 18vw, 220px);
   height: 26px;
 }
+.result-tab-cache-icon {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--workspace-accent);
+}
+.query-cache-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.query-cache-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--workspace-accent) 32%, var(--border));
+  background: var(--accent-surface);
+  color: var(--workspace-accent);
+  font-size: var(--font-size-caption);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.query-cache-pill svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+.query-cache-pill[data-state="expiring"] {
+  border-color: color-mix(in srgb, var(--env-staging) 45%, var(--border));
+  background: color-mix(in srgb, var(--env-staging) 14%, var(--surface));
+  color: var(--env-staging);
+}
+.query-cache-pill[data-state="expired"] {
+  border-color: var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.query-cache-countdown {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.92;
+}
 .grid-container {
   min-width: 0;
   min-height: 0;

@@ -16,6 +16,7 @@ import { dispatch, errorMessage, runQuery } from "@/ipc/client";
 
 import type { CatalogEntry } from "./catalog-explorer";
 import { needsFullCellRead } from "./foreign-key-query";
+import { QueryCacheBadge } from "./query-cache-badge";
 import { ResultFilterInput } from "./result-filter-input";
 import { compileSqlWhereExpression } from "./result-query";
 
@@ -74,7 +75,12 @@ export function TableData({
 }: Props) {
   const [filter, setFilter] = useState(initialFilter);
   const [order, setOrder] = useState("");
-  const [applied, setApplied] = useState({ filter: initialFilter, order: "", version: 0 });
+  const [applied, setApplied] = useState({
+    filter: initialFilter,
+    order: "",
+    version: 0,
+    bypassCache: false,
+  });
   const [result, setResult] = useState<ResultSet>();
   const [knownColumns, setKnownColumns] = useState<ColumnMeta[]>([]);
   const [busy, setBusy] = useState(true);
@@ -135,6 +141,7 @@ export function TableData({
             target: { selection: [0, text.length] },
             mode: "statement",
             confirmed: false,
+            bypassCache: applied.bypassCache,
           },
           (event) => {
             if (lifetime.signal.aborted) return;
@@ -150,6 +157,17 @@ export function TableData({
                   rows: event.rows,
                   more: false,
                   capped: false,
+                  ...(event.cachedAt !== undefined && event.cacheExpiresAt !== undefined
+                    ? {
+                        cache: {
+                          cachedAt: event.cachedAt,
+                          expiresAt: event.cacheExpiresAt,
+                          ...(event.originalElapsedMs !== undefined
+                            ? { originalElapsedMs: event.originalElapsedMs }
+                            : {}),
+                        },
+                      }
+                    : {}),
                 });
                 break;
               case "rows":
@@ -301,7 +319,12 @@ export function TableData({
         className="table-filters"
         onSubmit={(event) => {
           event.preventDefault();
-          setApplied((state) => ({ filter: filter.trim(), order, version: state.version + 1 }));
+          setApplied((state) => ({
+            filter: filter.trim(),
+            order,
+            version: state.version + 1,
+            bypassCache: false,
+          }));
           setCount(undefined);
         }}
       >
@@ -314,7 +337,12 @@ export function TableData({
           dialect={kind}
           onChange={setFilter}
           onSubmit={() => {
-            setApplied((state) => ({ filter: filter.trim(), order, version: state.version + 1 }));
+            setApplied((state) => ({
+              filter: filter.trim(),
+              order,
+              version: state.version + 1,
+              bypassCache: false,
+            }));
             setCount(undefined);
           }}
         />
@@ -366,6 +394,22 @@ export function TableData({
               : ""}
           {fetching ? " · Fetching rows…" : ""}
         </span>
+        {result?.cache && (
+          <QueryCacheBadge
+            cachedAt={result.cache.cachedAt}
+            expiresAt={result.cache.expiresAt}
+            originalElapsedMs={result.cache.originalElapsedMs}
+            disabled={busy}
+            onRefresh={() => {
+              setApplied((state) => ({
+                ...state,
+                version: state.version + 1,
+                bypassCache: true,
+              }));
+              setCount(undefined);
+            }}
+          />
+        )}
         {result?.more && (
           <Button variant="ghost" size="xs" disabled={busy} onClick={() => void fetchRows()}>
             Fetch more

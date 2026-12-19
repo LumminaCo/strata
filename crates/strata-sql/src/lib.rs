@@ -282,6 +282,117 @@ pub fn needs_mutation_confirmation(sql: &str, dialect: Dialect) -> bool {
     })
 }
 
+/// Returns a normalized cache key for a single read-only SQL statement when safe to cache.
+///
+/// Returns `None` for non-read statements, statements that appear to contain credentials,
+/// or queries referencing volatile time/random/sequence functions.
+pub fn cache_key_sql(sql: &str, dialect: Dialect) -> Option<String> {
+    if classify(sql, dialect) != StmtClass::Read || history_sql(sql) != sql {
+        return None;
+    }
+    let tokens = lex(sql, dialect);
+    if tokens
+        .iter()
+        .any(|token| matches!(token.kind, Kind::Unterminated | Kind::Batch(_)))
+    {
+        return None;
+    }
+    let mut significant: Vec<_> = tokens
+        .into_iter()
+        .filter(|token| !matches!(token.kind, Kind::Space | Kind::Comment))
+        .collect();
+    while significant
+        .last()
+        .is_some_and(|token| token.kind == Kind::Symbol && token.text(sql) == ";")
+    {
+        significant.pop();
+    }
+    if significant.is_empty() || contains_volatile_reference(sql, &significant) {
+        return None;
+    }
+    let mut normalized = String::with_capacity(sql.len());
+    for (index, token) in significant.iter().enumerate() {
+        if index > 0 {
+            normalized.push(' ');
+        }
+        normalized.push_str(token.text(sql));
+    }
+    Some(normalized)
+}
+
+fn contains_volatile_reference(sql: &str, tokens: &[lexer::Token]) -> bool {
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != Kind::Word {
+            continue;
+        }
+        let upper = token.text(sql).to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "CURRENT_TIMESTAMP"
+                | "CURRENT_TIME"
+                | "LOCALTIME"
+                | "LOCALTIMESTAMP"
+                | "SYSDATE"
+                | "SYSTIMESTAMP"
+                | "DBMS_RANDOM"
+        ) {
+            return true;
+        }
+        if matches!(upper.as_str(), "NEXTVAL" | "CURRVAL")
+            && index > 0
+            && tokens[index - 1].kind == Kind::Symbol
+            && tokens[index - 1].text(sql) == "."
+        {
+            return true;
+        }
+        let is_call = tokens
+            .get(index + 1)
+            .is_some_and(|next| next.kind == Kind::Symbol && next.text(sql) == "(");
+        if is_call
+            && matches!(
+                upper.as_str(),
+                "NOW"
+                    | "CLOCK_TIMESTAMP"
+                    | "STATEMENT_TIMESTAMP"
+                    | "TRANSACTION_TIMESTAMP"
+                    | "TIMEOFDAY"
+                    | "GETDATE"
+                    | "GETUTCDATE"
+                    | "SYSDATETIME"
+                    | "SYSUTCDATETIME"
+                    | "SYSDATETIMEOFFSET"
+                    | "RANDOM"
+                    | "RAND"
+                    | "SETSEED"
+                    | "GEN_RANDOM_UUID"
+                    | "UUID_GENERATE_V1"
+                    | "UUID_GENERATE_V1MC"
+                    | "UUID_GENERATE_V4"
+                    | "UUIDV4"
+                    | "UUIDV7"
+                    | "NEWID"
+                    | "NEWSEQUENTIALID"
+                    | "SYS_GUID"
+                    | "CRYPT_GEN_RANDOM"
+                    | "NEXTVAL"
+                    | "SETVAL"
+                    | "CURRVAL"
+                    | "LASTVAL"
+                    | "PG_SLEEP"
+                    | "PG_ADVISORY_LOCK"
+                    | "PG_TRY_ADVISORY_LOCK"
+                    | "PG_CANCEL_BACKEND"
+                    | "PG_TERMINATE_BACKEND"
+                    | "PG_RELOAD_CONF"
+                    | "PG_ROTATE_LOGFILE"
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Credential statements are usable in the editor but are not durable history.
 pub fn history_sql(sql: &str) -> &str {
     let upper = sql.to_ascii_uppercase();
@@ -536,5 +647,51 @@ mod tests {
             assert_eq!(span[0].end as usize, value.encode_utf16().count());
             assert_eq!(span[0].kind_hint, StmtClass::Unknown);
         }
+    }
+
+    #[test]
+    fn cache_key_normalizes_reads_and_rejects_volatile_or_write_queries() {
+        let a = cache_key_sql(
+            "SELECT   id, name  FROM users; -- comment",
+            Dialect::Postgres,
+        );
+        let b = cache_key_sql("/* lead */ SELECT id,name FROM users", Dialect::Postgres);
+        assert!(a.is_some());
+        assert_eq!(a, b);
+
+        // Quoted string literals stay distinct.
+        assert_ne!(
+            cache_key_sql("SELECT 'a  b'", Dialect::Postgres),
+            cache_key_sql("SELECT 'a b'", Dialect::Postgres),
+        );
+
+        // Writes, DDL, explain analyze, credentials, and volatile calls are skipped.
+        for (dialect, sql) in [
+            (
+                Dialect::Postgres,
+                "UPDATE users SET active = true WHERE id = 1",
+            ),
+            (Dialect::Postgres, "DELETE FROM users WHERE id = 1"),
+            (Dialect::Postgres, "CREATE TABLE t (id int)"),
+            (Dialect::Postgres, "EXPLAIN ANALYZE SELECT 1"),
+            (Dialect::Postgres, "SELECT * FROM users FOR UPDATE"),
+            (Dialect::Postgres, "SELECT NOW()"),
+            (Dialect::Postgres, "SELECT CURRENT_TIMESTAMP"),
+            (Dialect::Postgres, "SELECT random()"),
+            (Dialect::Postgres, "SELECT gen_random_uuid()"),
+            (Dialect::Postgres, "SELECT nextval('orders_id_seq')"),
+            (Dialect::Postgres, "SELECT 'my password'"),
+            (Dialect::SqlServer, "SELECT GETDATE()"),
+            (Dialect::SqlServer, "SELECT NEWID()"),
+            (Dialect::Oracle, "SELECT SYSDATE FROM dual"),
+            (Dialect::Oracle, "SELECT orders_seq.NEXTVAL FROM dual"),
+            (Dialect::Oracle, "SELECT DBMS_RANDOM.VALUE FROM dual"),
+        ] {
+            assert_eq!(cache_key_sql(sql, dialect), None, "{sql:?}");
+        }
+
+        // Plain column named "now" (not a function call) is still cacheable.
+        assert!(cache_key_sql("SELECT now FROM events", Dialect::Postgres).is_some());
+        assert!(cache_key_sql("EXPLAIN SELECT * FROM users", Dialect::Postgres).is_some());
     }
 }

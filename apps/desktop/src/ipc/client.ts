@@ -70,6 +70,7 @@ interface Commands {
     ObjectPage,
   ];
   refresh_metadata: [{ connectionId: string }, null];
+  clear_query_cache: [{ connectionId?: string }, null];
   history_list: [
     { connectionId?: string | null; search?: string; offset?: number; limit?: number },
     HistoryPage,

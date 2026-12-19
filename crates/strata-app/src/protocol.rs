@@ -141,6 +141,9 @@ pub struct RunRequest {
     #[serde(default)]
     #[ts(optional)]
     pub keep_results: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub bypass_cache: Option<bool>,
 }
 
 #[derive(Deserialize, TS)]
@@ -184,6 +187,15 @@ pub enum RunEvent {
         #[serde(default)]
         #[ts(type = "Cell[][]")]
         rows: Vec<Vec<WireCell>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        cached_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        cache_expires_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        original_elapsed_ms: Option<u32>,
     },
     Rows {
         cursor_id: Uuid,
@@ -225,6 +237,12 @@ pub enum RunEvent {
     Done {
         elapsed_ms: u32,
         statements: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        from_cache: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        original_elapsed_ms: Option<u32>,
     },
 }
 
@@ -353,6 +371,10 @@ pub enum Command {
     },
     RefreshMetadata {
         connection_id: Uuid,
+    },
+    ClearQueryCache {
+        #[serde(default)]
+        connection_id: Option<Uuid>,
     },
     HistoryList {
         #[serde(default)]

@@ -35,6 +35,9 @@ pub struct Settings {
     pub notify_on_query_complete: bool,
     pub notify_sound: bool,
     pub statement_timeout_ms: u32,
+    pub query_cache_enabled: bool,
+    pub query_cache_ttl_s: u32,
+    pub query_cache_max_mb: u32,
     pub agent_default_row_limit: usize,
     pub agent_max_row_limit: usize,
     pub agent_statement_timeout_s: u32,
@@ -63,6 +66,9 @@ impl Default for Settings {
             notify_on_query_complete: true,
             notify_sound: true,
             statement_timeout_ms: 0,
+            query_cache_enabled: true,
+            query_cache_ttl_s: 120,
+            query_cache_max_mb: 64,
             agent_default_row_limit: 200,
             agent_max_row_limit: 10_000,
             agent_statement_timeout_s: 30,
@@ -104,6 +110,8 @@ impl Config {
             || settings.agent_default_row_limit == 0
             || settings.agent_max_row_limit == 0
             || settings.agent_statement_timeout_s == 0
+            || !(1..=3_600).contains(&settings.query_cache_ttl_s)
+            || !(4..=512).contains(&settings.query_cache_max_mb)
             || !(10..=32).contains(&settings.editor_font_size)
         {
             return Err(CoreError::config("Invalid query limits"));

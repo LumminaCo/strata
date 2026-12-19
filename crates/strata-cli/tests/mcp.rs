@@ -334,6 +334,7 @@ async fn broker_desktop_and_stdio_share_only_configured_sessions() {
                     mode: RunMode::Statement,
                     confirmed: false,
                     keep_results: None,
+                    bypass_cache: Some(true),
                 },
                 |e| {
                     frames
@@ -426,6 +427,7 @@ async fn broker_desktop_and_stdio_share_only_configured_sessions() {
             mode: RunMode::Statement,
             confirmed: false,
             keep_results: None,
+            bypass_cache: Some(true),
         },
         |event| {
             if let strata_app::RunEvent::Error { error, .. } = event {

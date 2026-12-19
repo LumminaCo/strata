@@ -53,8 +53,8 @@ impl Driver for SqlServer {
         let config = config(profile, secret)?;
         let client = open(&config).await?;
         Ok(Box::new(catalog::Catalog {
-            config,
-            client: Mutex::new(Some(client)),
+            config: Arc::new(config),
+            client: Arc::new(Mutex::new(Some(client))),
         }))
     }
 }
@@ -133,6 +133,17 @@ impl Connection {
 
 #[async_trait]
 impl DbConnection for Connection {
+    fn catalog(&mut self, _: &str) -> Result<Box<dyn Introspector + '_>> {
+        Ok(Box::new(catalog::Catalog {
+            config: self.config.clone(),
+            client: self.client.clone(),
+        }))
+    }
+
+    async fn reset_session(&mut self) -> Result<()> {
+        self.command("SET XACT_ABORT OFF").await
+    }
+
     async fn execute(&mut self, sql: &str, cancel: CancellationToken) -> Result<ExecStream> {
         let client = self.client.clone();
         let config = self.config.clone();

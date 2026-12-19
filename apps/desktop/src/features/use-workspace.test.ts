@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyResultStart,
+  canReuseSessionPassword,
   beginQueryActivity,
   finishQueryActivity,
   idle,
@@ -9,7 +10,8 @@ import {
   updateTabFilePath,
   type Activity,
 } from "@/features/use-workspace";
-import type { SavedTab, SessionInfo } from "@/ipc/bindings/protocol";
+import { emptyConnection } from "@/features/connections";
+import type { Connection, DriverOptions, SavedTab, SessionInfo } from "@/ipc/bindings/protocol";
 
 const session: SessionInfo = {
   id: "session-1",
@@ -261,5 +263,69 @@ describe("tab file path persistence helper", () => {
     // Clearing removes the optional field cleanly.
     const cleared = updateTabFilePath(moved, "t1", "   ");
     expect("filePath" in (cleared[0] ?? {})).toBe(false);
+  });
+});
+
+describe("temporary credentials after a profile edit", () => {
+  const options: DriverOptions = {
+    session_mode: "independent",
+    pool_size: null,
+    instance: null,
+    auth: null,
+    encrypt: null,
+    encryption: null,
+    trust_server_cert: null,
+    service_name: null,
+    sid: null,
+    descriptor: null,
+    role: null,
+    wallet: null,
+  };
+  const profile: Connection = {
+    ...emptyConnection,
+    id: "pagila",
+    name: "Pagila",
+    host: "127.0.0.1",
+    port: 16432,
+    user: "postgres",
+    database: "pagila",
+    secret: "prompt",
+    options,
+  };
+
+  it("keeps a prompted credential across all mode changes and pool resizing", () => {
+    const profiles: Connection[] = [
+      profile,
+      { ...profile, options: { ...options, session_mode: "shared" } },
+      { ...profile, options: { ...options, session_mode: "pool", pool_size: 4 } },
+      { ...profile, options: { ...options, session_mode: "pool", pool_size: 2 } },
+    ];
+    for (const before of profiles) {
+      for (const after of profiles) expect(canReuseSessionPassword(before, after)).toBe(true);
+    }
+  });
+
+  it("never transfers credentials between profiles or authentication targets", () => {
+    expect(canReuseSessionPassword(undefined, profile)).toBe(false);
+    const edits: Partial<Connection>[] = [
+      { id: null },
+      { id: "copy" },
+      { kind: "oracle" },
+      { host: "other" },
+      { port: 5432 },
+      { user: "reader" },
+      { database: "other" },
+      { secret: "env:DB_PASSWORD" },
+      { secret: "keychain" },
+      { tls: "disable" },
+      { options: { ...options, auth: "windows" } },
+      { options: { ...options, descriptor: "other" } },
+      { options: { ...options, instance: "new" } },
+      { options: { ...options, role: "SYSDBA" } },
+      { options: { ...options, service_name: "FREEPDB1" } },
+    ];
+    for (const edit of edits) {
+      expect(canReuseSessionPassword(profile, { ...profile, ...edit })).toBe(false);
+    }
   });
 });

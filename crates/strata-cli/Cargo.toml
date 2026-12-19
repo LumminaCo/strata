@@ -13,9 +13,13 @@ workspace = true
 
 [dependencies]
 strata-mcp.workspace = true
+strata-engine.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+strata-app.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
 rmcp = { version = "=3.5.1", default-features = false, features = [
   "client",
   "transport-child-process",

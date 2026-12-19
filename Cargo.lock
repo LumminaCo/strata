@@ -4813,10 +4813,14 @@ version = "0.8.4"
 dependencies = [
  "rmcp",
  "serde_json",
+ "strata-app",
+ "strata-engine",
  "strata-mcp",
  "strata-store",
  "tempfile",
  "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]
@@ -4919,14 +4923,20 @@ dependencies = [
 name = "strata-engine"
 version = "0.8.4"
 dependencies = [
+ "async-stream",
+ "futures-util",
+ "getrandom 0.4.3",
  "serde",
  "serde_json",
  "strata-core",
  "strata-driver-mssql",
  "strata-driver-oracle",
  "strata-driver-postgres",
+ "strata-sql",
  "strata-store",
+ "tempfile",
  "tokio",
+ "tokio-util",
  "ts-rs",
  "uuid",
 ]

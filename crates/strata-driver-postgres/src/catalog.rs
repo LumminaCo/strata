@@ -10,24 +10,57 @@ use tokio_postgres::{Row, types::ToSql};
 
 use crate::{connection_error, query_error};
 
-pub(crate) struct Catalog {
-    pub pool: Pool,
+pub(crate) enum Catalog<'a> {
+    Pool(Pool),
+    Session(tokio::sync::Mutex<&'a mut tokio_postgres::Client>),
 }
 
-impl Catalog {
-    async fn client(&self) -> Result<deadpool_postgres::Object> {
-        self.pool.get().await.map_err(|error| match error {
-            PoolError::Backend(error) => connection_error(error),
-            PoolError::Timeout(_) => CoreError::Timeout,
-            _ => CoreError::Connect {
-                message: "PostgreSQL metadata connection is unavailable".into(),
-            },
-        })
+enum Client<'a, 'b> {
+    Pooled(Box<deadpool_postgres::Object>),
+    Session(tokio::sync::MutexGuard<'a, &'b mut tokio_postgres::Client>),
+}
+
+impl std::ops::Deref for Client<'_, '_> {
+    type Target = tokio_postgres::Client;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Pooled(c) => c,
+            Self::Session(c) => c,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Client<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Pooled(c) => c,
+            Self::Session(c) => c,
+        }
+    }
+}
+
+impl<'b> Catalog<'b> {
+    async fn client(&self) -> Result<Client<'_, 'b>> {
+        let pool = match self {
+            Self::Session(c) => return Ok(Client::Session(c.lock().await)),
+            Self::Pool(pool) => pool,
+        };
+        pool.get()
+            .await
+            .map(Box::new)
+            .map(Client::Pooled)
+            .map_err(|error| match error {
+                PoolError::Backend(error) => connection_error(error),
+                PoolError::Timeout(_) => CoreError::Timeout,
+                _ => CoreError::Connect {
+                    message: "PostgreSQL metadata connection is unavailable".into(),
+                },
+            })
     }
 }
 
 #[async_trait]
-impl Introspector for Catalog {
+impl Introspector for Catalog<'_> {
     async fn databases(&self) -> Result<Vec<String>> {
         let client = self.client().await?;
         let rows = client

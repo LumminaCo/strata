@@ -21,6 +21,7 @@ use uuid::Uuid;
 pub use cli::CliStatus;
 pub use inspection::{ObjectDetails, ResolvedObject};
 pub use protocol::*;
+pub use strata_engine::broker_main;
 pub use strata_engine::{
     CacheMode, CachedQueryResult, CatalogScope, CatalogSnapshot, Engine, Metadata, QueryCache,
     QueryCacheKey, WireCell,
@@ -119,6 +120,7 @@ impl AppService {
             Command::SaveConnection { profile, password } => {
                 let connection = self.save_connection(profile, password).await?;
                 if let Some(id) = connection.id {
+                    self.engine.release_idle(id).await;
                     self.metadata.invalidate(&self.engine, id).await?;
                     self.query_cache.invalidate_connection(id).await;
                 }
@@ -126,6 +128,7 @@ impl AppService {
             }
             Command::DeleteConnection { id } => {
                 self.delete_connection(id).await?;
+                self.engine.release_idle(id).await;
                 self.metadata.invalidate(&self.engine, id).await?;
                 self.query_cache.invalidate_connection(id).await;
                 Ok(Value::Null)

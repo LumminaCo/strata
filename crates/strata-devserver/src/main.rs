@@ -29,6 +29,9 @@ struct DevState {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-broker")) {
+        return Ok(strata_app::broker_main().await?);
+    }
     if env::var("STRATA_DEV").as_deref() != Ok("1") {
         return Err("Set STRATA_DEV=1 to enable the development server".into());
     }

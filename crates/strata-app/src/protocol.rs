@@ -558,6 +558,7 @@ fn typescript_bindings() {
         strata_store::Settings::decl(&cfg),
         strata_store::Theme::decl(&cfg),
         TransactionState::decl(&cfg),
+        strata_core::SessionMode::decl(&cfg),
         strata_core::DriverOptions::decl(&cfg),
         Connection::decl(&cfg),
         SessionInfo::decl(&cfg),

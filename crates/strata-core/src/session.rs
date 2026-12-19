@@ -135,6 +135,7 @@ impl Core {
         let limits = limits.validate()?;
         profile.validate()?;
         let mut connection = self.driver(profile.kind)?.connect(profile, secret).await?;
+        connection.set_row_cap(limits.row_cap);
         connection.set_read_only(profile.read_only).await?;
         connection.set_statement_timeout(limits.timeout_ms).await?;
         let resolution_path = connection.resolution_path().await?;
@@ -223,7 +224,8 @@ impl Core {
         }
         state.discard().await?;
         if state.manual && !state.transaction_open {
-            state.connection.begin().await?;
+            let cancel = cancellation.unwrap_or(&session.closed);
+            state.connection.begin_cancellable(cancel).await?;
             state.transaction_open = true;
             state.transaction_failed = false;
         }

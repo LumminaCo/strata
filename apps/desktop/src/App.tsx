@@ -2070,6 +2070,7 @@ export function App() {
           initial={{ ...data.settings, theme }}
           profiles={data.profiles}
           activeConnectionId={profile?.id}
+          getEditSession={data.getEditSession}
           onClose={() => setSettingsOpen(false)}
           onSave={(settings) => {
             data.applySettings(settings);
@@ -2139,6 +2140,7 @@ export function App() {
       {connectionEditor && (
         <ConnectionDialog
           initial={connectionEditor}
+          getEditSession={data.getEditSession}
           onClose={() => editConnection(undefined)}
           onSave={(saved, password) => {
             data.saveProfile(saved, password);

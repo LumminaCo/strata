@@ -26,7 +26,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { ConnectionForm, emptyConnection } from "@/features/connections";
+import { ConnectionForm, type ConnectionFormProps, emptyConnection } from "@/features/connections";
 import { shortcuts } from "@/features/keymap";
 import { playQuerySound, primeQuerySound } from "@/features/query-sound";
 import type { UpdateCheckState } from "@/features/use-app-update";
@@ -553,6 +553,7 @@ export interface SettingsDialogProps {
   onClose: () => void;
   onSave: (value: Settings) => void;
   onSaveConnection: (profile: Connection, enteredPassword?: string) => void;
+  getEditSession?: ConnectionFormProps["getEditSession"];
   onDeleteConnection: (id: string) => Promise<void>;
   onOpenConnection: (id: string) => void;
   onNotify?: (message: string) => void;
@@ -566,6 +567,7 @@ export function SettingsDialog({
   onClose,
   onSave,
   onSaveConnection,
+  getEditSession,
   onDeleteConnection,
   onOpenConnection,
   onNotify,
@@ -1025,6 +1027,7 @@ export function SettingsDialog({
             <ConnectionForm
               key={editingConnection.id ?? `new-${editingConnection.name}`}
               initial={editingConnection}
+              getEditSession={getEditSession}
               footer="inline"
               onBusyChange={setConnectionBusy}
               onCancel={closeConnectionEditor}

@@ -50,6 +50,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Action, String> 
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-broker")) {
+        return Ok(tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?
+            .block_on(strata_engine::broker_main())?);
+    }
     match parse_args(std::env::args().skip(1))? {
         Action::Mcp { only } => tokio::runtime::Builder::new_multi_thread()
             .enable_all()

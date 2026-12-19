@@ -70,7 +70,7 @@ impl Driver for Postgres {
             .create_timeout(Some(CONNECT_TIMEOUT))
             .build()
             .map_err(|_| CoreError::config("Cannot configure the PostgreSQL metadata pool"))?;
-        Ok(Box::new(catalog::Catalog { pool }))
+        Ok(Box::new(catalog::Catalog::Pool(pool)))
     }
 }
 
@@ -110,6 +110,21 @@ impl Drop for PostgresConnection {
 
 #[async_trait]
 impl DbConnection for PostgresConnection {
+    fn catalog(&mut self, _: &str) -> Result<Box<dyn Introspector + '_>> {
+        let client = Arc::get_mut(&mut self.client)
+            .ok_or_else(|| CoreError::config("PostgreSQL query still active"))?;
+        Ok(Box::new(catalog::Catalog::Session(
+            tokio::sync::Mutex::new(client),
+        )))
+    }
+
+    async fn reset_session(&mut self) -> Result<()> {
+        self.client
+            .batch_execute("DISCARD ALL")
+            .await
+            .map_err(query_error)
+    }
+
     async fn execute(&mut self, sql: &str, cancel: CancellationToken) -> Result<ExecStream> {
         let client = self.client.clone();
         let sql = sql.to_owned();

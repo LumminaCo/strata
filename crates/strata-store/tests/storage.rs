@@ -310,3 +310,27 @@ async fn watcher_keeps_last_good_config_after_an_invalid_edit() {
     .expect("valid edit reported");
     assert!(updates.borrow().config.connections.is_empty());
 }
+
+#[test]
+fn session_modes_are_per_profile_and_old_configs_stay_independent() {
+    use strata_core::SessionMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ConfigStore::new(tmp.path().join("config.toml"));
+    let mut saved = profile();
+    assert_eq!(saved.options.session_mode, SessionMode::Independent);
+    saved.options.session_mode = SessionMode::Shared;
+    store.save_profile(&saved).unwrap();
+    saved.id = "0193a0c2-5555-7000-8000-999999999998".parse().unwrap();
+    saved.name = "Warehouse".into();
+    saved.options.session_mode = SessionMode::Pool;
+    for invalid in [None, Some(0), Some(101)] {
+        saved.options.pool_size = invalid;
+        assert!(store.save_profile(&saved).is_err());
+    }
+    saved.options.pool_size = Some(3);
+    store.save_profile(&saved).unwrap();
+    let profiles = store.load().unwrap().connections;
+    assert_eq!(profiles[0].options.session_mode, SessionMode::Shared);
+    assert_eq!(profiles[1].options.session_mode, SessionMode::Pool);
+    assert_eq!(profiles[1].options.pool_size, Some(3));
+}

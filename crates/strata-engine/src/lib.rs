@@ -1,5 +1,7 @@
 //! Headless database engine, catalog cache, and wire cell encoding shared by the desktop app and MCP server.
 
+mod broker;
+pub use broker::broker_main;
 mod engine;
 mod metadata;
 mod query_cache;

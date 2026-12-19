@@ -52,7 +52,19 @@ describe("connection password defaults and form state", () => {
       />,
     );
     expect(promptMode).toContain("Password (session only)");
-    expect(promptMode).toContain('placeholder="Not saved — for this session"');
+    expect(promptMode).toContain('placeholder="Not saved for future sessions"');
     expect(promptMode).not.toMatch(/id="connection-password"[^>]*required=""/);
   });
+});
+
+it("indicates a reusable session password without rendering the credential", () => {
+  const markup = renderToStaticMarkup(
+    <ConnectionForm
+      initial={{ ...emptyConnection, id: "existing", secret: "prompt" }}
+      getEditSession={() => ({ password: "temporary-only", transactionAtRisk: false })}
+      onSave={() => {}}
+    />,
+  );
+  expect(markup).toContain('placeholder="Keep session password"');
+  expect(markup).not.toContain("temporary-only");
 });

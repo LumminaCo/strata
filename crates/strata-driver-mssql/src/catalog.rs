@@ -11,8 +11,8 @@ use tokio::sync::Mutex;
 use crate::{TdsClient, open, query_error, values::text};
 
 pub struct Catalog {
-    pub config: Config,
-    pub client: Mutex<Option<TdsClient>>,
+    pub config: std::sync::Arc<Config>,
+    pub client: std::sync::Arc<Mutex<Option<TdsClient>>>,
 }
 
 impl Catalog {

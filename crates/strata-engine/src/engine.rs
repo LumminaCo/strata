@@ -25,6 +25,10 @@ impl Engine {
             Arc::new(SqlServer),
             Arc::new(Oracle::default()),
         ];
+        let drivers = drivers
+            .into_iter()
+            .map(|driver| crate::broker::route(driver, &paths))
+            .collect::<Vec<_>>();
         Self::open_with_drivers(paths, drivers)
     }
 
@@ -40,6 +44,10 @@ impl Engine {
             core,
             drivers,
         })
+    }
+
+    pub async fn release_idle(&self, id: Uuid) {
+        crate::broker::release_idle(&self.paths, id).await;
     }
 
     pub fn paths(&self) -> &Paths {

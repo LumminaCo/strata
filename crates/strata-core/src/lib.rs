@@ -16,7 +16,7 @@ pub use session::{Batch, Core, Limits, ResultSnapshot};
 
 pub type Result<T> = std::result::Result<T, CoreError>;
 
-#[derive(Debug, Error, Serialize)]
+#[derive(Debug, Error, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreError {
     #[error("Connection failed: {message}")]
@@ -157,6 +157,8 @@ pub struct Profile {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
 #[serde(default, deny_unknown_fields)]
 pub struct DriverOptions {
+    pub session_mode: SessionMode,
+    pub pool_size: Option<u16>,
     pub instance: Option<String>,
     pub auth: Option<String>,
     pub encrypt: Option<bool>,
@@ -167,6 +169,15 @@ pub struct DriverOptions {
     pub descriptor: Option<String>,
     pub role: Option<String>,
     pub wallet: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionMode {
+    #[default]
+    Independent,
+    Shared,
+    Pool,
 }
 
 impl Profile {
@@ -180,6 +191,11 @@ impl Profile {
             return Err(CoreError::config(
                 "Connection name, host, port, database and user are required",
             ));
+        }
+        if self.options.session_mode == SessionMode::Pool
+            && !matches!(self.options.pool_size, Some(1..=100))
+        {
+            return Err(CoreError::config("Pool size must be between 1 and 100"));
         }
         if self.allow_agent_ddl
             && (self.env == Environment::Prod || self.agent_access != AgentAccess::Write)
@@ -203,7 +219,7 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Cell {
     Null,
@@ -213,7 +229,7 @@ pub enum Cell {
     Text(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CellKind {
     Bool,
@@ -247,7 +263,7 @@ pub struct TableForeignKey {
     pub target: ForeignKeyRef,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ColumnMeta {
     pub name: String,
     pub db_type: String,
@@ -259,7 +275,7 @@ pub struct ColumnMeta {
     pub foreign_key: Option<ForeignKeyRef>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub enum ExecEvent {
     ResultStart(Vec<ColumnMeta>),
     Row(Vec<Cell>),
@@ -272,7 +288,7 @@ pub type ExecStream = Pin<Box<dyn Stream<Item = Result<ExecEvent>> + Send>>;
 pub type CancelHandle =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct ServerInfo {
     pub version: String,
     pub database: String,
@@ -293,6 +309,14 @@ pub trait Driver: Send + Sync {
 
 #[async_trait]
 pub trait DbConnection: Send {
+    /// Borrow this physical session for catalog work without opening another connection.
+    fn catalog(&mut self, _database: &str) -> Result<Box<dyn Introspector + '_>> {
+        Err(CoreError::config("This driver has no in-session catalog"))
+    }
+    fn set_row_cap(&mut self, _cap: usize) {}
+    async fn reset_session(&mut self) -> Result<()> {
+        Ok(())
+    }
     async fn execute(
         &mut self,
         sql: &str,
@@ -302,6 +326,14 @@ pub trait DbConnection: Send {
     async fn set_read_only(&mut self, on: bool) -> Result<()>;
     async fn set_statement_timeout(&mut self, milliseconds: u32) -> Result<()>;
     async fn begin(&mut self) -> Result<()>;
+    // Native drivers must finish BEGIN once sent. Broker leases can instead
+    // cancel their wait by closing the uncommitted transaction socket.
+    async fn begin_cancellable(
+        &mut self,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        self.begin().await
+    }
     async fn commit(&mut self) -> Result<()>;
     async fn rollback(&mut self) -> Result<()>;
     async fn server_info(&mut self) -> Result<ServerInfo>;

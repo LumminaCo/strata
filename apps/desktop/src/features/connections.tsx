@@ -61,6 +61,8 @@ export const emptyConnection: Connection = {
 };
 
 const emptyOptions: DriverOptions = {
+  session_mode: "independent",
+  pool_size: null,
   instance: null,
   auth: null,
   encrypt: null,
@@ -75,6 +77,9 @@ const emptyOptions: DriverOptions = {
 
 export interface ConnectionFormProps {
   initial: Connection;
+  getEditSession?: (
+    profile: Connection,
+  ) => { password?: string; transactionAtRisk: boolean } | undefined;
   onSave: (profile: Connection, enteredPassword?: string) => void;
   onCancel?: () => void;
   onBusyChange?: (busy: boolean) => void;
@@ -83,6 +88,7 @@ export interface ConnectionFormProps {
 
 export function ConnectionForm({
   initial,
+  getEditSession,
   onSave,
   onCancel,
   onBusyChange,
@@ -95,6 +101,7 @@ export function ConnectionForm({
     initial.secret.startsWith("env:") ? initial.secret.slice(4) : "",
   );
   const [busy, setBusy] = useState(false);
+  const [confirmSave, setConfirmSave] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const options = profile.options ?? emptyOptions;
   const windowsAuth = profile.kind === "sqlserver" && options.auth === "windows";
@@ -143,8 +150,19 @@ export function ConnectionForm({
     }
   }
 
+  const session = getEditSession?.(connection());
+
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (session?.transactionAtRisk) {
+      setConfirmSave(true);
+      return;
+    }
+    saveConnection();
+  }
+
+  function saveConnection() {
+    setConfirmSave(false);
     void action(async () => {
       const submittedPassword = source === "keychain" || source === "prompt" ? password : undefined;
       const saved = await dispatch("save_connection", {
@@ -160,7 +178,7 @@ export function ConnectionForm({
       const submittedPassword = source === "keychain" || source === "prompt" ? password : undefined;
       const result = await dispatch("test_connection", {
         profile: connection(),
-        password: submittedPassword,
+        password: submittedPassword ?? session?.password,
       });
       setFeedback({ text: `${result.version} · ${result.elapsedMs} ms` });
     });
@@ -176,6 +194,11 @@ export function ConnectionForm({
       setProfile((current) => ({
         ...current,
         ...details,
+        options: {
+          ...(details.options ?? emptyOptions),
+          session_mode: options.session_mode,
+          pool_size: options.pool_size,
+        },
         name: current.name || details.database || details.host,
         secret: secretAfterUrlPaste(current.secret, parsedPassword),
       }));
@@ -439,7 +462,9 @@ export function ConnectionForm({
                       ? initial.secret === "keychain" && initial.id
                         ? "Keep saved password"
                         : "Saved in OS keychain"
-                      : "Not saved — for this session"
+                      : session?.password !== undefined
+                        ? "Keep session password"
+                        : "Not saved for future sessions"
                   }
                   onChange={(event) => setPassword(event.target.value || undefined)}
                 />
@@ -585,6 +610,48 @@ export function ConnectionForm({
             />
             Read-only
           </Label>
+          <div className="session-fields">
+            <Field name="connection-session-mode" label="Sessions">
+              <Select
+                id="connection-session-mode"
+                value={options.session_mode}
+                onValueChange={(mode) =>
+                  field("options", {
+                    ...options,
+                    session_mode: mode,
+                    pool_size: mode === "pool" ? (options.pool_size ?? 4) : null,
+                  })
+                }
+                items={[
+                  { value: "independent", label: "Independent sessions" },
+                  { value: "shared", label: "Shared session" },
+                  { value: "pool", label: "Connection pool" },
+                ]}
+              />
+            </Field>
+            {options.session_mode === "pool" && (
+              <Field name="connection-pool-size" label="Max sessions">
+                <Input
+                  id="connection-pool-size"
+                  type="number"
+                  required
+                  min={1}
+                  max={100}
+                  value={options.pool_size ?? ""}
+                  onChange={(event) =>
+                    option("pool_size", event.target.value ? event.target.valueAsNumber : null)
+                  }
+                />
+              </Field>
+            )}
+            <p className="session-description">
+              {options.session_mode === "independent"
+                ? "Each tab and MCP query opens its own database session."
+                : options.session_mode === "shared"
+                  ? "Tabs, the explorer and MCP take turns using one session. An open transaction reserves it."
+                  : "Tabs, the explorer and MCP reuse sessions up to this limit. Extra requests wait."}
+            </p>
+          </div>
         </fieldset>
         {feedback && (
           <p className="dialog-feedback" role={feedback.error ? "alert" : "status"}>
@@ -597,17 +664,32 @@ export function ConnectionForm({
           <div className="connection-inline-footer">{actions}</div>
         )}
       </form>
+      {confirmSave && (
+        <Confirmation
+          title="Save changes and roll back?"
+          description={`Saving disconnects all tabs using ${initial.name}. Any uncommitted changes in those tabs will be lost.`}
+          action="Roll back and save"
+          onCancel={() => setConfirmSave(false)}
+          onConfirm={saveConnection}
+        />
+      )}
     </>
   );
 }
 
-interface ConnectionDialogProps {
-  initial: Connection;
-  onSave: (profile: Connection, enteredPassword?: string) => void;
+interface ConnectionDialogProps extends Pick<
+  ConnectionFormProps,
+  "initial" | "getEditSession" | "onSave"
+> {
   onClose: () => void;
 }
 
-export function ConnectionDialog({ initial, onSave, onClose }: ConnectionDialogProps) {
+export function ConnectionDialog({
+  initial,
+  getEditSession,
+  onSave,
+  onClose,
+}: ConnectionDialogProps) {
   const [busy, setBusy] = useState(false);
 
   return (
@@ -622,7 +704,13 @@ export function ConnectionDialog({ initial, onSave, onClose }: ConnectionDialogP
           <DialogTitle>{initial.id ? "Edit connection" : "New connection"}</DialogTitle>
           <DialogDescription>Configure a database connection.</DialogDescription>
         </DialogHeader>
-        <ConnectionForm initial={initial} onSave={onSave} onBusyChange={setBusy} footer="dialog" />
+        <ConnectionForm
+          initial={initial}
+          getEditSession={getEditSession}
+          onSave={onSave}
+          onBusyChange={setBusy}
+          footer="dialog"
+        />
       </DialogContent>
     </Dialog>
   );

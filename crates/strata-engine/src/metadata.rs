@@ -63,6 +63,12 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    /// Release cached driver handles when a long-running MCP process observes
+    /// an edit to a profile, including a switch away from independent sessions.
+    pub async fn release_catalogs(&self) {
+        self.catalogs.lock().await.clear();
+    }
+
     pub async fn catalog(
         &self,
         engine: &Engine,

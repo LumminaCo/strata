@@ -16,6 +16,7 @@ import type {
   CatalogScope,
   Cell,
   Connection,
+  DriverOptions,
   RunEvent,
   RunMode,
   SavedTab,
@@ -66,6 +67,29 @@ type Modal =
   | { kind: "query"; name: string; reason: string; sql: string; submit: () => void };
 
 export const idle: Activity = { results: [], selected: null, messages: [] };
+
+// Only session scheduling may change while reusing a prompted credential.
+export function canReuseSessionPassword(previous: Connection | undefined, next: Connection) {
+  if (
+    !previous?.id ||
+    previous.id !== next.id ||
+    previous.secret !== "prompt" ||
+    next.secret !== "prompt" ||
+    previous.options?.auth === "windows"
+  )
+    return false;
+
+  const fields = Object.keys(previous) as (keyof Connection)[];
+  if (fields.some((key) => key !== "options" && previous[key] !== next[key])) return false;
+
+  const keys = Object.keys({ ...previous.options, ...next.options }) as (keyof DriverOptions)[];
+  return keys.every(
+    (key) =>
+      key === "session_mode" ||
+      key === "pool_size" ||
+      (previous.options?.[key] ?? null) === (next.options?.[key] ?? null),
+  );
+}
 
 export function beginQueryActivity(
   current: Activity,
@@ -542,14 +566,27 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
     update(id, (current) => ({ ...current, selected }));
   }
 
+  function getEditSession(value: Connection) {
+    if (!value.id) return;
+    const previous = profiles.find((existing) => existing.id === value.id);
+    return {
+      password: canReuseSessionPassword(previous, value)
+        ? passwords.current.get(value.id)
+        : undefined,
+      transactionAtRisk: tabs.some(
+        (item) => item.connectionId === value.id && transactionAtRisk(item.id),
+      ),
+    };
+  }
+
   function saveProfile(value: Connection, password?: string) {
     if (!value.id) return;
     const id = value.id;
     const previous = profiles.find((existing) => existing.id === id);
     const alreadyExists = !!previous;
-    passwords.current.delete(id);
-    setCatalogRevision((value) => value + 1);
     if (password !== undefined) passwords.current.set(id, password);
+    else if (!canReuseSessionPassword(previous, value)) passwords.current.delete(id);
+    setCatalogRevision((value) => value + 1);
     setProfiles((current) =>
       alreadyExists
         ? current.map((existing) => (existing.id === id ? value : existing))
@@ -1310,6 +1347,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
     closeResults,
     editText,
     setPanel,
+    getEditSession,
     saveProfile,
     deleteProfile,
     connect: () => {

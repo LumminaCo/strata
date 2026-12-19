@@ -152,6 +152,13 @@ impl Drop for Session {
 
 #[async_trait]
 impl DbConnection for Session {
+    fn catalog(&mut self, database: &str) -> Result<Box<dyn Introspector + '_>> {
+        Ok(Box::new(catalog::Catalog {
+            session: tokio::sync::Mutex::new(&*self),
+            service: database.to_owned(),
+        }))
+    }
+
     async fn execute(&mut self, sql: &str, cancel: CancellationToken) -> Result<ExecStream> {
         let (sql, returns_rows) = strata_sql::oracle_execution(sql);
         let sql = sql.to_owned();

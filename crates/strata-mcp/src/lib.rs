@@ -4,6 +4,7 @@ mod query;
 
 use std::{
     collections::HashSet,
+    sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,9 +27,18 @@ use strata_store::{AuditEntry, AuditOutcome, Paths};
 const MAX_OBJECTS: usize = 500;
 
 pub async fn serve(only: HashSet<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::open(Paths::discover()?)?;
+    let mut updates = engine.config_updates();
+    let metadata = Arc::new(Metadata::default());
+    let catalogs = metadata.clone();
+    tokio::spawn(async move {
+        while updates.changed().await.is_ok() {
+            catalogs.release_catalogs().await;
+        }
+    });
     let server = Strata {
-        engine: Engine::open(Paths::discover()?)?,
-        metadata: Metadata::default(),
+        engine,
+        metadata,
         only,
     };
     server.serve(stdio()).await?.waiting().await?;
@@ -37,7 +47,7 @@ pub async fn serve(only: HashSet<String>) -> Result<(), Box<dyn std::error::Erro
 
 struct Strata {
     engine: Engine,
-    metadata: Metadata,
+    metadata: Arc<Metadata>,
     only: HashSet<String>,
 }
 

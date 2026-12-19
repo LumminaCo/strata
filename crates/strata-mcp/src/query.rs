@@ -79,10 +79,11 @@ pub(crate) async fn execute(
     let oracle_plan = explain && profile.kind == DbKind::Oracle;
     profile.read_only = !write && !oracle_plan;
     let started = Instant::now();
-    let id = core
-        .open_session(&profile, secret)
-        .await
-        .map_err(Failure::database)?;
+    let id = tokio::select! {
+        biased;
+        _ = cancelled.cancelled() => return Err(Failure::database(CoreError::Cancelled)),
+        result = core.open_session(&profile, secret) => result.map_err(Failure::database)?,
+    };
     let result = async {
         let transactional = !write || dry_run || class != StmtClass::Ddl;
         if transactional {

@@ -78,6 +78,13 @@ async fn run_query(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-broker")) {
+        return Ok(tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?
+            .block_on(strata_app::broker_main())?);
+    }
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
         Some("--version") => {

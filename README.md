@@ -35,6 +35,28 @@ Use Ctrl+Enter for the current statement, Ctrl+Shift+Enter to open the statement
 
 Session controls let you choose auto-commit or enter manual mode. Strata prompts before closing a tab or native window with an open manual transaction. Read-only profiles reject writes and production profiles ask before potentially mutating statements. Settings persist in `config.toml`.
 
+### Session mode per connection
+
+Choose **Sessions** when creating or editing a connection. Existing profiles default to **Independent sessions**.
+
+With **Prompt for password**, leave the password field blank when changing only the session mode or pool size. Strata reuses the password in memory for **Test connection** and the next query. Restarting the app or changing the connection target requires entering it again.
+
+Saving disconnects the profile's tabs. If a transaction is open, **Cancel** keeps the transaction and current settings intact. Choose **Roll back and save** to discard pending changes, or cancel and commit them before editing.
+
+| Mode | Behavior |
+| --- | --- |
+| Independent sessions | Each SQL tab keeps its own connection. MCP queries open separate sessions. |
+| Shared session | Tabs, the explorer and MCP take turns on one physical session. Use this for accounts restricted to one login. |
+| Connection pool | Reuse up to **Max sessions** connections for this profile. The form defaults to 4 and accepts 1 through 100. |
+
+Both broker modes require the same saved profile ID, Strata data directory and machine. Use matching versions of the app and CLI. If you override `STRATA_HOME`, set it identically for both. Duplicate profiles, different machines and unrelated database tools have separate limits. MCP still requires **Agent access** and a non-interactive credential.
+
+The first client starts the broker automatically. It listens only on loopback and uses a private endpoint file for mutual authentication. Each client resolves its own credentials. Idle sessions and the broker expire after about a minute. Requests wait up to 30 seconds for a slot, or less if the statement timeout is shorter. A manual transaction reserves its slot through commit or rollback. Disconnecting the owner discards the connection. Cancelling a queued request leaves the owner alone.
+
+Broker modes buffer results up to the configured row cap and a 64 MiB message limit so another client can run while you page through results. Use the schema and transaction controls. Use independent sessions for larger results or SQL that relies on persistent session state, such as temporary tables between transactions. A session may be replaced after an error, cancellation or state change.
+
+For a manual check, select **Shared session** on a test profile with agent read access. Run a query from two tabs and MCP, then inspect the database's session list for that account. Open a manual transaction in one tab and check that another query waits until rollback. The integration test in `crates/strata-cli/tests/mcp.rs` covers all three modes with the PostgreSQL fixture.
+
 ## Desktop bundles
 
 Use `./x bundle-linux` for the AppImage and Debian package, or `./x bundle-windows` for the Windows x64 NSIS installer. Bundles are copied to `artifacts/`. The Bundles workflow also builds the macOS arm64 disk image on a macOS runner. Each installer includes the standalone `strata` CLI (for MCP) and the Oracle sidecar. Both Linux bundles use system GTK 3 and WebKitGTK 4.1. The Debian package declares these dependencies. Install them on the host before running the AppImage.

@@ -14,14 +14,14 @@ use crate::Session;
 const AUTOCOMPLETE_RELATION_LIMIT: usize = 100;
 const AUTOCOMPLETE_COLUMNS_TIMEOUT_MS: u32 = 8_000;
 
-pub struct Catalog {
-    pub session: Mutex<Session>,
+pub struct Catalog<S> {
+    pub session: Mutex<S>,
     pub service: String,
 }
 
-impl Catalog {
+impl<S: std::borrow::Borrow<Session>> Catalog<S> {
     async fn query(&self, sql: &str, bind: &[Value]) -> Result<Vec<Vec<Value>>> {
-        self.session.lock().await.query(sql, bind).await
+        self.session.lock().await.borrow().query(sql, bind).await
     }
 
     async fn query_with_timeout(
@@ -33,6 +33,7 @@ impl Catalog {
         self.session
             .lock()
             .await
+            .borrow()
             .query_with_timeout(sql, bind, timeout_ms)
             .await
     }
@@ -58,7 +59,7 @@ impl Catalog {
 }
 
 #[async_trait]
-impl Introspector for Catalog {
+impl<S: std::borrow::Borrow<Session> + Send> Introspector for Catalog<S> {
     async fn databases(&self) -> Result<Vec<String>> {
         Ok(vec![self.service.clone()])
     }

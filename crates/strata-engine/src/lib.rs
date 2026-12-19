@@ -2,12 +2,14 @@
 
 mod engine;
 mod metadata;
+mod query_cache;
 
 use serde::Serialize;
 use strata_core::Cell;
 
 pub use engine::Engine;
 pub use metadata::{CatalogScope, CatalogSnapshot, Metadata, TABLE_PAGE_SIZE, database, now_ms};
+pub use query_cache::{CacheMode, CachedQueryHit, CachedQueryResult, QueryCache, QueryCacheKey};
 
 #[derive(Serialize)]
 #[serde(untagged)]

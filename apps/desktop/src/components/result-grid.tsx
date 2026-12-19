@@ -22,11 +22,23 @@ import {
   type SortRule,
 } from "@/features/result-query";
 import { errorMessage } from "@/ipc/client";
-import type { Cell, ColumnMeta } from "@/ipc/bindings/protocol";
+import type { Cell, ColumnMeta, RunMode, Target } from "@/ipc/bindings/protocol";
 import { gridTheme } from "@/theme/glide";
 
 import { fkCellRenderer, isPointInFkButton } from "./fk-cell-renderer";
 import { summarizeSelection, type NumericAggregateSummary } from "./numeric-aggregate";
+
+export interface ResultCacheInfo {
+  cachedAt: number;
+  expiresAt: number;
+  originalElapsedMs?: number;
+}
+
+export interface ResultSourceQuery {
+  text: string;
+  target: Target;
+  mode: RunMode;
+}
 
 export interface ResultSet {
   id: string;
@@ -36,6 +48,8 @@ export interface ResultSet {
   rows: Cell[][];
   more: boolean;
   capped: boolean;
+  cache?: ResultCacheInfo;
+  sourceQuery?: ResultSourceQuery;
 }
 
 const numeric = new Set(["int", "float", "decimal"]);

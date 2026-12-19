@@ -44,6 +44,9 @@ export const defaultSettings: Settings = {
   notify_on_query_complete: true,
   notify_sound: true,
   statement_timeout_ms: 0,
+  query_cache_enabled: true,
+  query_cache_ttl_s: 120,
+  query_cache_max_mb: 64,
   agent_default_row_limit: 200,
   agent_max_row_limit: 10_000,
   agent_statement_timeout_s: 30,
@@ -56,6 +59,8 @@ type NumericSettingKey =
   | "row_cap"
   | "editor_font_size"
   | "statement_timeout_ms"
+  | "query_cache_ttl_s"
+  | "query_cache_max_mb"
   | "agent_default_row_limit"
   | "agent_max_row_limit"
   | "agent_statement_timeout_s";
@@ -65,7 +70,8 @@ type BooleanSettingKey =
   | "show_system_objects"
   | "confirm_production"
   | "notify_on_query_complete"
-  | "notify_sound";
+  | "notify_sound"
+  | "query_cache_enabled";
 
 interface SettingMeta {
   key: keyof Settings;
@@ -186,6 +192,41 @@ const settingDefinitions: SettingMeta[] = [
     min: 0,
     max: 4_294_967_295,
     unit: "ms",
+  },
+  {
+    key: "query_cache_enabled",
+    section: "query",
+    group: "Query cache",
+    label: "Enable query result cache",
+    description:
+      "Reuse recent completed read-only query results in memory instead of re-executing them against the database.",
+    keywords: ["cache", "query", "memory", "ttl", "reuse", "fast", "read"],
+    kind: "switch",
+  },
+  {
+    key: "query_cache_ttl_s",
+    section: "query",
+    group: "Query cache",
+    label: "Cache expiration (TTL)",
+    description: "How long cached read-only query results stay valid before expiring.",
+    keywords: ["cache", "ttl", "expire", "expiration", "seconds", "duration"],
+    kind: "number",
+    min: 1,
+    max: 3_600,
+    unit: "s",
+  },
+  {
+    key: "query_cache_max_mb",
+    section: "query",
+    group: "Query cache",
+    label: "Cache memory limit",
+    description:
+      "Maximum memory budget in megabytes for cached query results. Oldest entries are evicted automatically.",
+    keywords: ["cache", "memory", "ram", "lru", "limit", "mb", "size"],
+    kind: "number",
+    min: 4,
+    max: 512,
+    unit: "MB",
   },
   {
     key: "agent_default_row_limit",
@@ -544,6 +585,7 @@ export function SettingsDialog({
   const [cliStatus, setCliStatus] = useState<CliStatus | null>(null);
   const [cliLoading, setCliLoading] = useState(false);
   const [cliInstalling, setCliInstalling] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
 
   const searchInput = useRef<HTMLInputElement>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
@@ -613,6 +655,19 @@ export function SettingsDialog({
   function restoreDefaults() {
     if (busy || isDefaultSettings(draft)) return;
     persistSettings({ ...defaultSettings });
+  }
+
+  async function clearQueryCache() {
+    setClearingCache(true);
+    setSaveError("");
+    try {
+      await dispatch("clear_query_cache", {});
+      onNotify?.("Query cache cleared.");
+    } catch (error) {
+      setSaveError(errorMessage(error));
+    } finally {
+      setClearingCache(false);
+    }
   }
 
   async function installCli() {
@@ -788,6 +843,17 @@ export function SettingsDialog({
                 }}
               >
                 Test sound
+              </Button>
+            )}
+            {key === "query_cache_enabled" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={clearingCache}
+                onClick={() => void clearQueryCache()}
+              >
+                {clearingCache ? "Clearing…" : "Clear cache"}
               </Button>
             )}
             <Switch

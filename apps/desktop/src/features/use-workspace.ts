@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { loadResultGrid } from "@/components/load-result-grid";
-import type { ResultSet } from "@/components/result-grid";
+import type { ResultSet, ResultSourceQuery } from "@/components/result-grid";
 import type { EditorDiagnostic } from "@/components/sql-editor";
 import type { QueryCompletion } from "@/features/query-notifications";
 import {
@@ -52,6 +52,7 @@ interface Query {
   target: Target;
   mode: RunMode;
   keepResults?: boolean;
+  bypassCache?: boolean;
   resultTitle?: string;
 }
 
@@ -94,6 +95,7 @@ export function applyResultStart(
   current: Activity,
   event: Extract<RunEvent, { type: "resultStart" }>,
   resultTitle?: string,
+  sourceQuery?: ResultSourceQuery,
 ): Activity {
   const nextIndex = current.results.reduce((max, item) => Math.max(max, item.index), -1) + 1;
   const normalizedTitle = resultTitle ? normalizeTabTitle(resultTitle) : undefined;
@@ -102,6 +104,16 @@ export function applyResultStart(
       ? normalizedTitle
       : normalizeTabTitle(`${normalizedTitle} (${event.resultIndex + 1})`)
     : undefined;
+  const cache =
+    event.cachedAt !== undefined && event.cacheExpiresAt !== undefined
+      ? {
+          cachedAt: event.cachedAt,
+          expiresAt: event.cacheExpiresAt,
+          ...(event.originalElapsedMs !== undefined
+            ? { originalElapsedMs: event.originalElapsedMs }
+            : {}),
+        }
+      : undefined;
   return {
     ...current,
     selected: event.resultIndex === 0 ? event.cursorId : (current.selected ?? event.cursorId),
@@ -112,6 +124,8 @@ export function applyResultStart(
         columns: event.columns,
         index: nextIndex,
         ...(title !== undefined ? { title } : {}),
+        ...(cache !== undefined ? { cache } : {}),
+        ...(sourceQuery !== undefined ? { sourceQuery } : {}),
         rows: event.rows,
         more: false,
         capped: false,
@@ -125,6 +139,11 @@ export function finishQueryActivity(
   event: Extract<RunEvent, { type: "done" }>,
   options: { keepResults?: boolean; resultSets: number; cancelled: boolean },
 ): Activity {
+  const cacheNote = event.fromCache
+    ? event.originalElapsedMs !== undefined
+      ? ` (cached · originally ${event.originalElapsedMs} ms)`
+      : " (cached)"
+    : "";
   return {
     ...current,
     selected:
@@ -136,7 +155,7 @@ export function finishQueryActivity(
       ...current.messages,
       {
         level: "info",
-        text: `${event.statements} statements completed · ${event.elapsedMs} ms`,
+        text: `${event.statements} statements completed · ${event.elapsedMs} ms${cacheNote}`,
       },
     ],
   };
@@ -587,7 +606,13 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
         spans.set(event.index, event.span);
         break;
       case "resultStart":
-        update(id, (current) => applyResultStart(current, event, query.resultTitle));
+        update(id, (current) =>
+          applyResultStart(current, event, query.resultTitle, {
+            text: query.text,
+            target: query.target,
+            mode: query.mode,
+          }),
+        );
         break;
       case "rows":
         update(id, (current) =>
@@ -666,7 +691,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
         setCatalogRevision((value) => value + 1);
         break;
       case "done":
-        setHistoryRevision((value) => value + 1);
+        if (!event.fromCache) setHistoryRevision((value) => value + 1);
         update(id, (current) =>
           finishQueryActivity(current, event, {
             keepResults: query.keepResults,
@@ -781,6 +806,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
           resultSets: 0,
           statements: 0,
           elapsedMs: 0,
+          fromCache: false,
           errorMessage: undefined as string | undefined,
           cancelled: false,
           completed: false,
@@ -791,6 +817,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
             target: query.target,
             mode: query.mode,
             keepResults: !!query.keepResults,
+            bypassCache: !!query.bypassCache,
             runId: job.runId,
             sessionId: session.id,
             confirmed,
@@ -815,6 +842,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
               case "done":
                 summary.statements = event.statements;
                 summary.elapsedMs = event.elapsedMs;
+                summary.fromCache = !!event.fromCache;
                 summary.completed = true;
                 break;
             }
@@ -825,7 +853,8 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
           !job.stopped &&
           jobs.current.get(item.id) === job &&
           summary.completed &&
-          !summary.cancelled
+          !summary.cancelled &&
+          !summary.fromCache
         ) {
           onQueryCompleteRef.current?.({
             id: job.runId,
@@ -1294,6 +1323,14 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
       }
     },
     run,
+    refreshResult: (result: ResultSet) => {
+      if (!result.sourceQuery) return;
+      void run({
+        ...result.sourceQuery,
+        bypassCache: true,
+        resultTitle: result.title,
+      });
+    },
     stop,
     fetchRows,
     getCell,

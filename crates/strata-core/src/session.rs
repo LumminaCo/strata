@@ -56,6 +56,13 @@ pub struct Batch {
     pub messages: Vec<(String, String)>,
 }
 
+#[derive(Clone, Debug)]
+pub struct ResultSnapshot {
+    pub columns: Vec<ColumnMeta>,
+    pub rows: Vec<Vec<Cell>>,
+    pub capped: bool,
+}
+
 struct Cursor {
     id: Uuid,
     cancel: CancellationToken,
@@ -493,6 +500,74 @@ impl Core {
     pub async fn resolution_path(&self, session: Uuid) -> Result<Vec<String>> {
         let session = self.session(session).await?;
         Ok(session.state.lock().await.resolution_path.clone())
+    }
+
+    pub async fn session_limits(&self, session: Uuid) -> Result<Limits> {
+        Ok(self.session(session).await?.limits)
+    }
+
+    pub async fn snapshot_result(
+        &self,
+        session: Uuid,
+        cursor: Uuid,
+    ) -> Result<Option<ResultSnapshot>> {
+        let session = self.session(session).await?;
+        let state = session.state.lock().await;
+        let Some(value) = state
+            .cursor
+            .as_ref()
+            .filter(|value| value.id == cursor)
+            .or_else(|| state.previous.get(&cursor))
+        else {
+            return Ok(None);
+        };
+        if value.stream.is_some() || value.next_columns.is_some() || value.columns.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(ResultSnapshot {
+            columns: value.columns.clone(),
+            rows: value.rows.clone(),
+            capped: value.capped,
+        }))
+    }
+
+    pub async fn load_cached_result(
+        &self,
+        session: Uuid,
+        columns: Vec<ColumnMeta>,
+        rows: Vec<Vec<Cell>>,
+        capped: bool,
+    ) -> Result<(Uuid, Vec<Vec<Cell>>)> {
+        let session = self.session(session).await?;
+        let mut state = session.state.lock().await;
+        session.ensure_open(&state)?;
+        state.discard().await?;
+        let previews = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .map(|(index, cell)| {
+                        preview_cell(cell, columns.get(index).map(|column| column.kind))
+                    })
+                    .collect()
+            })
+            .collect();
+        let cursor = Uuid::now_v7();
+        let delivered = rows.len();
+        state.cursor = Some(Cursor {
+            id: cursor,
+            cancel: session.closed.child_token(),
+            stream: None,
+            columns,
+            rows,
+            delivered,
+            capped,
+            affected: None,
+            changes_context: false,
+            next_columns: None,
+        });
+        Ok((cursor, previews))
     }
 
     pub async fn clear_results(&self, session: Uuid) -> Result<()> {
@@ -1062,6 +1137,50 @@ mod tests {
         assert_eq!(
             core.get_cell(session, third.cursor, 1, 0).await.unwrap(),
             Cell::Text("third-2".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_load_cached_result_preserve_full_cells_and_previews() {
+        let long = "x".repeat(2500);
+        let batches = Arc::new(Mutex::new(std::collections::VecDeque::from([vec![
+            ExecEvent::ResultStart(vec![text_column("body")]),
+            ExecEvent::Row(vec![Cell::Text(long.clone())]),
+            ExecEvent::ResultEnd,
+        ]])));
+        let core = Core::new(
+            [Arc::new(ScriptedDriver { batches }) as Arc<dyn Driver>],
+            Limits::default(),
+        )
+        .unwrap();
+        let session = core
+            .open_session(&test_profile(DbKind::Postgres), &Secret::new("s".into()))
+            .await
+            .unwrap();
+        let live = core
+            .run_batch(session, "SELECT 'x'", 10, None)
+            .await
+            .unwrap();
+        assert!(live.exhausted);
+        let snapshot = core
+            .snapshot_result(session, live.cursor)
+            .await
+            .unwrap()
+            .expect("exhausted snapshot");
+        assert_eq!(snapshot.rows, vec![vec![Cell::Text(long.clone())]]);
+
+        core.clear_results(session).await.unwrap();
+        let (cached_cursor, previews) = core
+            .load_cached_result(session, snapshot.columns, snapshot.rows, snapshot.capped)
+            .await
+            .unwrap();
+        match &previews[0][0] {
+            Cell::Text(value) => assert!(value.ends_with('…')),
+            other => panic!("expected truncated text preview, got {other:?}"),
+        }
+        assert_eq!(
+            core.get_cell(session, cached_cursor, 0, 0).await.unwrap(),
+            Cell::Text(long)
         );
     }
 }

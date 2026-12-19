@@ -20,15 +20,19 @@ pub struct Engine {
 
 impl Engine {
     pub fn open(paths: Paths) -> Result<Self> {
-        let config = ConfigStore::new(paths.config.clone()).watch()?;
-        let settings = config.updates().borrow().config.settings.clone();
-        Database::open(&paths.database)?;
-        let limits = settings.limits();
         let drivers: Vec<Arc<dyn Driver>> = vec![
             Arc::new(Postgres),
             Arc::new(SqlServer),
             Arc::new(Oracle::default()),
         ];
+        Self::open_with_drivers(paths, drivers)
+    }
+
+    pub fn open_with_drivers(paths: Paths, drivers: Vec<Arc<dyn Driver>>) -> Result<Self> {
+        let config = ConfigStore::new(paths.config.clone()).watch()?;
+        let settings = config.updates().borrow().config.settings.clone();
+        Database::open(&paths.database)?;
+        let limits = settings.limits();
         let core = Core::new(drivers.iter().cloned(), limits)?;
         Ok(Self {
             paths,

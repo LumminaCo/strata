@@ -7,6 +7,7 @@ import {
   Pencil,
   RotateCcw,
   X,
+  Zap,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -581,7 +582,10 @@ export function ResultTabItem({
             variant="ghost"
             role="tab"
             aria-selected={active}
-            title={result.title ? `${label} (${defaultLabel})` : label}
+            title={
+              (result.title ? `${label} (${defaultLabel})` : label) +
+              (result.cache ? " · Cached" : "")
+            }
             onClick={onSelect}
             onDoubleClick={(event) => {
               event.preventDefault();
@@ -594,6 +598,7 @@ export function ResultTabItem({
               }
             }}
           >
+            {result.cache && <Zap className="result-tab-cache-icon" aria-hidden="true" />}
             <span className="tab-label">{label}</span>
           </Button>
         )}

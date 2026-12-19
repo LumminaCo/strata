@@ -21,14 +21,26 @@ use uuid::Uuid;
 pub use cli::CliStatus;
 pub use inspection::{ObjectDetails, ResolvedObject};
 pub use protocol::*;
-pub use strata_engine::{CatalogScope, CatalogSnapshot, Engine, Metadata, WireCell};
+pub use strata_engine::{
+    CacheMode, CachedQueryResult, CatalogScope, CatalogSnapshot, Engine, Metadata, QueryCache,
+    QueryCacheKey, WireCell,
+};
 
 pub struct AppService {
     engine: Engine,
     sessions: RwLock<HashMap<Uuid, Arc<Session>>>,
     profile_edit: Mutex<()>,
     metadata: Metadata,
+    query_cache: QueryCache,
     keychain: bool,
+}
+
+pub(crate) struct PendingCache {
+    pub cursor_id: Uuid,
+    pub key: QueryCacheKey,
+    pub columns: Vec<strata_core::ColumnMeta>,
+    pub messages: Vec<(String, String)>,
+    pub started: Instant,
 }
 
 struct Session {
@@ -40,6 +52,7 @@ struct Session {
     production: bool,
     lifetime: CancellationToken,
     control: Mutex<RunControl>,
+    pending_cache: Mutex<Option<PendingCache>>,
 }
 
 #[derive(Default)]
@@ -64,6 +77,7 @@ impl AppService {
             sessions: RwLock::default(),
             profile_edit: Mutex::default(),
             metadata: Metadata::default(),
+            query_cache: QueryCache::default(),
             keychain,
         })
     }
@@ -106,12 +120,14 @@ impl AppService {
                 let connection = self.save_connection(profile, password).await?;
                 if let Some(id) = connection.id {
                     self.metadata.invalidate(&self.engine, id).await?;
+                    self.query_cache.invalidate_connection(id).await;
                 }
                 json(connection)
             }
             Command::DeleteConnection { id } => {
                 self.delete_connection(id).await?;
                 self.metadata.invalidate(&self.engine, id).await?;
+                self.query_cache.invalidate_connection(id).await;
                 Ok(Value::Null)
             }
             Command::TestConnection { profile, password } => {
@@ -167,12 +183,67 @@ impl AppService {
                 }
                 // A separate Stop command can cancel the active core cursor.
                 drop(control);
-                json(Page::from(
-                    self.engine
-                        .core()
-                        .fetch_more(session_id, cursor_id, count.clamp(1, 500))
-                        .await?,
-                ))
+                let batch = self
+                    .engine
+                    .core()
+                    .fetch_more(session_id, cursor_id, count.clamp(1, 500))
+                    .await?;
+                if batch.exhausted && !batch.next_result {
+                    let pending = {
+                        let mut guard = session.pending_cache.lock().await;
+                        if guard
+                            .as_ref()
+                            .is_some_and(|item| item.cursor_id == cursor_id)
+                        {
+                            guard.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(mut pending) = pending {
+                        pending.messages.extend(batch.messages.clone());
+                        let settings = self.engine.config().settings;
+                        let tx_open = self
+                            .engine
+                            .core()
+                            .transaction_open(session_id)
+                            .await
+                            .unwrap_or(false);
+                        if settings.query_cache_enabled
+                            && !tx_open
+                            && let Ok(Some(snapshot)) = self
+                                .engine
+                                .core()
+                                .snapshot_result(session_id, cursor_id)
+                                .await
+                        {
+                            self.query_cache
+                                .put(
+                                    pending.key,
+                                    CachedQueryResult {
+                                        columns: pending.columns,
+                                        rows: snapshot.rows,
+                                        capped: snapshot.capped,
+                                        messages: pending.messages,
+                                        original_elapsed_ms: elapsed_ms(pending.started),
+                                        cached_at_ms: strata_engine::now_ms(),
+                                    },
+                                    std::time::Duration::from_secs(u64::from(
+                                        settings.query_cache_ttl_s,
+                                    )),
+                                    (settings.query_cache_max_mb as usize)
+                                        .saturating_mul(1024 * 1024),
+                                )
+                                .await;
+                        }
+                    }
+                } else if !batch.messages.is_empty()
+                    && let Some(pending) = session.pending_cache.lock().await.as_mut()
+                    && pending.cursor_id == cursor_id
+                {
+                    pending.messages.extend(batch.messages.clone());
+                }
+                json(Page::from(batch))
             }
             Command::SetDbmsOutput {
                 session_id,
@@ -190,6 +261,7 @@ impl AppService {
                 if control.active.is_some() {
                     return Err(CoreError::config("Wait for the running query to finish"));
                 }
+                *session.pending_cache.lock().await = None;
                 let applied = self.engine.core().set_schema(session_id, &schema).await?;
                 *session.schema.write().await = applied.clone().or(Some(schema));
                 json(applied)
@@ -231,6 +303,15 @@ impl AppService {
                     return Err(CoreError::config("Wait for the running query to finish"));
                 }
                 drop(control);
+                {
+                    let mut pending = session.pending_cache.lock().await;
+                    if pending
+                        .as_ref()
+                        .is_some_and(|item| item.cursor_id == cursor_id)
+                    {
+                        *pending = None;
+                    }
+                }
                 self.engine
                     .core()
                     .drop_result(session_id, cursor_id)
@@ -313,6 +394,14 @@ impl AppService {
                 self.metadata
                     .invalidate(&self.engine, connection_id)
                     .await?;
+                self.query_cache.invalidate_connection(connection_id).await;
+                Ok(Value::Null)
+            }
+            Command::ClearQueryCache { connection_id } => {
+                match connection_id {
+                    Some(id) => self.query_cache.invalidate_connection(id).await,
+                    None => self.query_cache.clear().await,
+                }
                 Ok(Value::Null)
             }
             Command::HistoryList {
@@ -394,7 +483,11 @@ impl AppService {
             }
             Command::SettingsGet => json(self.engine.config().settings),
             Command::SettingsSave { settings } => {
+                let cache_enabled = settings.query_cache_enabled;
                 self.engine.save_settings(settings).await?;
+                if !cache_enabled {
+                    self.query_cache.clear().await;
+                }
                 Ok(Value::Null)
             }
             Command::SetTransactionMode { session_id, manual } => {
@@ -416,8 +509,13 @@ impl AppService {
                 if control.active.is_some() {
                     return Err(CoreError::config("Wait for the running query to finish"));
                 }
+                *session.pending_cache.lock().await = None;
                 if commit {
                     self.engine.core().commit(session_id).await?;
+                    let db = session.database.read().await.clone();
+                    self.query_cache
+                        .invalidate_database(session.connection_id, &db)
+                        .await;
                 } else {
                     self.engine.core().rollback(session_id).await?;
                 }
@@ -656,6 +754,7 @@ impl AppService {
                 production,
                 lifetime,
                 control: Mutex::default(),
+                pending_cache: Mutex::default(),
             }),
         );
         info
@@ -707,6 +806,7 @@ impl AppService {
 
     async fn stop(&self, id: Uuid, run_id: Option<Uuid>) -> Result<()> {
         let session = self.session(id).await?;
+        *session.pending_cache.lock().await = None;
         let mut control = session.control.lock().await;
         if let Some(run_id) = run_id {
             control.cancelled = Some(run_id);

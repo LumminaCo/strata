@@ -12,7 +12,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub use session::{Batch, Core, Limits};
+pub use session::{Batch, Core, Limits, ResultSnapshot};
 
 pub type Result<T> = std::result::Result<T, CoreError>;
 

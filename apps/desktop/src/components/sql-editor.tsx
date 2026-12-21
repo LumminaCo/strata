@@ -20,6 +20,7 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
   lineNumbers,
+  tooltips,
   type DecorationSet,
 } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";
@@ -301,6 +302,9 @@ export function SqlEditor({
         extensions: [
           language.of(initialLanguage),
           autocompletion(),
+          // Portal tooltips to body so overflow-clipped split panes and WebKit
+          // container-query fallback never clip them behind the results panel.
+          tooltips({ parent: host.current.ownerDocument.body }),
           history(),
           lineNumbers(),
           foldGutter(),

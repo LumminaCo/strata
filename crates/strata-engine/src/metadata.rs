@@ -6,7 +6,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use strata_core::{
-    Introspector, Object, ObjectKind, ObjectKindCount, ObjectPage, Result, Secret, TableForeignKey,
+    Introspector, Object, ObjectKind, ObjectKindCount, ObjectPage, Result, Secret, TableDetail,
+    TableForeignKey,
 };
 use strata_store::Database;
 use tokio::sync::{Mutex, OnceCell};
@@ -45,12 +46,32 @@ pub struct CatalogSnapshot {
     pub has_more_tables: bool,
 }
 
+#[derive(Clone, Serialize, TS)]
+pub struct ObjectDetails {
+    pub detail: Option<TableDetail>,
+    pub ddl: String,
+    /// Set when these details were read earlier and kept.
+    pub cache: Option<DetailsCache>,
+}
+
+#[derive(Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailsCache {
+    #[ts(type = "number")]
+    pub cached_at: i64,
+    #[ts(type = "number")]
+    pub expires_at: i64,
+}
+
 type CatalogKey = (Uuid, String);
 type SnapshotKey = (Uuid, String, String);
 type ForeignKeyKey = (Uuid, String, String, String);
+/// The id tells overloaded functions apart.
+type DetailsKey = (Uuid, String, ObjectKind, u32, String, String);
 type CatalogSlot = Arc<OnceCell<Arc<dyn Introspector>>>;
 type SnapshotSlot = Arc<OnceCell<Arc<CatalogSnapshot>>>;
 type ForeignKeySlot = Arc<OnceCell<Arc<Vec<TableForeignKey>>>>;
+type DetailsSlot = Arc<OnceCell<Arc<ObjectDetails>>>;
 type CountsSlot = Arc<OnceCell<Arc<Vec<ObjectKindCount>>>>;
 
 #[derive(Default)]
@@ -59,6 +80,7 @@ pub struct Metadata {
     snapshots: Mutex<HashMap<SnapshotKey, (Instant, SnapshotSlot)>>,
     foreign_keys: Mutex<HashMap<ForeignKeyKey, (Instant, ForeignKeySlot)>>,
     counts: Mutex<HashMap<SnapshotKey, (Instant, CountsSlot)>>,
+    details: Mutex<HashMap<DetailsKey, (Instant, DetailsSlot)>>,
     changes: Mutex<()>,
 }
 
@@ -283,6 +305,60 @@ impl Metadata {
         Ok(keys.clone())
     }
 
+    pub async fn object_details(
+        &self,
+        engine: &Engine,
+        scope: &CatalogScope,
+        object: &Object,
+        refresh: bool,
+    ) -> Result<ObjectDetails> {
+        let key = (
+            scope.connection_id,
+            database(engine, scope)?,
+            object.kind,
+            object.oid,
+            object.schema.clone(),
+            object.name.clone(),
+        );
+        let (stored, slot) = {
+            let mut details = self.details.lock().await;
+            details.retain(|_, entry| entry.0.elapsed() < TTL);
+            if refresh {
+                details.remove(&key);
+            }
+            details
+                .entry(key)
+                .or_insert_with(|| (Instant::now(), Arc::default()))
+                .clone()
+        };
+        let cache = slot.initialized().then(|| {
+            let cached_at = now_ms() - stored.elapsed().as_millis() as i64;
+            DetailsCache {
+                cached_at,
+                expires_at: cached_at + TTL.as_millis() as i64,
+            }
+        });
+        let details = slot
+            .get_or_try_init(|| async {
+                let catalog = self.catalog(engine, scope).await?;
+                load_details(catalog.as_ref(), object).await.map(Arc::new)
+            })
+            .await?;
+        Ok(ObjectDetails {
+            cache,
+            ..details.as_ref().clone()
+        })
+    }
+
+    /// Any statement that is not a plain read can change a definition, for example a commit or a
+    /// procedure that renames a column.
+    pub async fn invalidate_details(&self, connection_id: Uuid) {
+        self.details
+            .lock()
+            .await
+            .retain(|key, _| key.0 != connection_id);
+    }
+
     pub async fn invalidate(&self, engine: &Engine, connection_id: Uuid) -> Result<()> {
         let _changes = self.changes.lock().await;
         self.snapshots
@@ -309,6 +385,7 @@ impl Metadata {
                 .collect::<Vec<_>>()
         };
         close_idle_slots(removed_catalogs).await;
+        self.invalidate_details(connection_id).await;
         let path = engine.paths.database.clone();
         tokio::task::spawn_blocking(move || {
             Database::open(&path)?.clear_catalog(&connection_id.to_string())
@@ -333,6 +410,29 @@ async fn close_idle_slots(slots: Vec<CatalogSlot>) -> usize {
         }
     }
     closed
+}
+
+async fn load_details(catalog: &dyn Introspector, object: &Object) -> Result<ObjectDetails> {
+    let ddl = catalog.ddl(object);
+    let details = async {
+        if matches!(
+            object.kind,
+            ObjectKind::Table
+                | ObjectKind::View
+                | ObjectKind::ForeignTable
+                | ObjectKind::MaterializedView
+        ) {
+            catalog.table_detail(object).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    };
+    let (ddl, detail) = tokio::try_join!(ddl, details)?;
+    Ok(ObjectDetails {
+        ddl,
+        detail,
+        cache: None,
+    })
 }
 
 async fn load_snapshot(catalog: &dyn Introspector, schema: &str) -> Result<CatalogSnapshot> {
@@ -374,7 +474,7 @@ pub fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use strata_core::{CoreError, TableDetail, async_trait};
+    use strata_core::{CoreError, async_trait};
 
     use super::*;
 

@@ -289,3 +289,258 @@ async fn desktop_streams_scripts_cancels_and_restores_workspace() {
     schema_lifetime.cancel();
     reopened.close_disconnected_sessions().await;
 }
+
+#[tokio::test]
+#[ignore = "requires the Compose PostgreSQL fixture"]
+async fn table_data_and_details_come_from_the_cache_until_something_changes() {
+    assert_eq!(
+        std::env::var("STRATA_IT").as_deref(),
+        Ok("1"),
+        "Use ./x test-int"
+    );
+    let directory = tempfile::tempdir().expect("isolated Strata home");
+    let app = AppService::at(Paths::under(directory.path().into()), false).expect("open service");
+    let lifetime = CancellationToken::new();
+    let profile = serde_json::from_value(json!({
+        "id": null, "name": "Cache fixture", "kind": "postgres", "env": "dev", "color": null,
+        "folder": null, "host": "postgres", "port": 5432, "database": "pagila", "user": "postgres",
+        "secret": "env:POSTGRES_PASSWORD", "readOnly": false, "tls": "prefer",
+    }))
+    .expect("connection shape");
+    let saved = call(
+        &app,
+        Command::SaveConnection {
+            profile,
+            password: None,
+        },
+        &lifetime,
+    )
+    .await;
+    let connection_id: Uuid = serde_json::from_value(saved["id"].clone()).expect("connection id");
+    let scope = || strata_app::CatalogScope {
+        connection_id,
+        database: None,
+        password: None,
+    };
+    let editor = open(
+        &app,
+        Command::OpenSession {
+            connection_id,
+            database: None,
+            schema: None,
+            password: None,
+        },
+        &lifetime,
+    )
+    .await;
+    run(
+        &app,
+        editor,
+        "DROP TABLE IF EXISTS public.strata_cache_probe",
+    )
+    .await;
+    run(
+        &app,
+        editor,
+        "CREATE TABLE public.strata_cache_probe AS SELECT payment_id AS id, repeat('x', 3000) AS body FROM payment ORDER BY payment_id LIMIT 700",
+    )
+    .await;
+
+    // Data: a table with more rows than one page is stored and read back without a session.
+    let text = r#"SELECT * FROM "public"."strata_cache_probe""#;
+    let peek = || {
+        call(
+            &app,
+            Command::CachedTableData {
+                scope: scope(),
+                text: text.into(),
+            },
+            &lifetime,
+        )
+    };
+    assert_eq!(peek().await, Value::Null);
+    let table = open(
+        &app,
+        Command::OpenInspectionSession { scope: scope() },
+        &lifetime,
+    )
+    .await;
+    run(&app, table, text).await;
+    let cached = peek().await;
+    assert_eq!(cached["rows"].as_array().map(Vec::len), Some(500));
+    assert_eq!(cached["more"], true);
+    let preview = cached["rows"][0][1].as_str().expect("preview");
+    assert!(preview.ends_with('…'));
+    let cell = |cached_at: i64| Command::CachedTableCell {
+        scope: scope(),
+        text: text.into(),
+        cached_at,
+        row: 0,
+        column: 1,
+    };
+    let cached_at = cached["cachedAt"].as_i64().expect("cached at");
+    assert_eq!(
+        call(&app, cell(cached_at), &lifetime).await,
+        json!("x".repeat(3000))
+    );
+    assert!(
+        app.dispatch(cell(cached_at - 1), lifetime.clone())
+            .await
+            .is_err()
+    );
+    // The editor runs the same SQL live, because the stored rows are not the whole result.
+    let events = run(&app, editor, text).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        RunEvent::ResultStart {
+            cached_at: None,
+            ..
+        }
+    )));
+
+    // Structure: a change made outside Strata stays unseen until the metadata is refreshed.
+    let object = call(
+        &app,
+        Command::ResolveObject {
+            scope: scope(),
+            reference: serde_json::from_value(
+                json!({"schema": "public", "name": "strata_cache_probe"}),
+            )
+            .expect("reference"),
+        },
+        &lifetime,
+    )
+    .await;
+    let inspect = async |refresh: bool| {
+        let details = call(
+            &app,
+            Command::ObjectDetails {
+                scope: scope(),
+                object: serde_json::from_value(object.clone()).expect("object"),
+                refresh,
+            },
+            &lifetime,
+        )
+        .await;
+        let columns = details["detail"]["columns"].as_array().map(Vec::len);
+        (columns.expect("columns"), details["cache"].clone())
+    };
+    assert_eq!(inspect(false).await, (2, Value::Null));
+    let outside = AppService::at(Paths::under(directory.path().into()), false).expect("other app");
+    let other = open(
+        &outside,
+        Command::OpenSession {
+            connection_id,
+            database: None,
+            schema: None,
+            password: None,
+        },
+        &lifetime,
+    )
+    .await;
+    run(
+        &outside,
+        other,
+        "ALTER TABLE public.strata_cache_probe ADD COLUMN outside int",
+    )
+    .await;
+    let (columns, cache) = inspect(false).await;
+    assert_eq!(columns, 2);
+    assert_eq!(
+        cache["expiresAt"].as_i64().expect("expires at"),
+        cache["cachedAt"].as_i64().expect("cached at") + 300_000
+    );
+    assert_eq!(inspect(true).await, (3, Value::Null));
+    assert_ne!(inspect(false).await.1, Value::Null);
+    call(&app, Command::RefreshMetadata { connection_id }, &lifetime).await;
+    assert_eq!(inspect(false).await, (3, Value::Null));
+
+    // A commit exposes a change that the catalog could not see while it was open.
+    run(&app, table, text).await;
+    call(
+        &app,
+        Command::SetTransactionMode {
+            session_id: editor,
+            manual: true,
+        },
+        &lifetime,
+    )
+    .await;
+    run(
+        &app,
+        editor,
+        "INSERT INTO public.strata_cache_probe (id) VALUES (-1)",
+    )
+    .await;
+    assert_eq!(peek().await, Value::Null);
+    run(&app, table, text).await;
+    assert_ne!(peek().await, Value::Null);
+    call(
+        &app,
+        Command::FinishTransaction {
+            session_id: editor,
+            commit: true,
+        },
+        &lifetime,
+    )
+    .await;
+    assert_eq!(peek().await, Value::Null);
+
+    call(
+        &app,
+        Command::SetTransactionMode {
+            session_id: editor,
+            manual: false,
+        },
+        &lifetime,
+    )
+    .await;
+    // A block can hide DDL that the classifier does not recognize.
+    run(
+        &app,
+        editor,
+        "DO $$ BEGIN ALTER TABLE public.strata_cache_probe DROP COLUMN outside; END $$",
+    )
+    .await;
+    assert_eq!(inspect(false).await, (2, Value::Null));
+
+    call(&app, Command::CloseSession { session_id: table }, &lifetime).await;
+    run(&app, editor, "DROP TABLE public.strata_cache_probe").await;
+    lifetime.cancel();
+    app.close_disconnected_sessions().await;
+    outside.close_disconnected_sessions().await;
+}
+
+async fn open(app: &AppService, command: Command, lifetime: &CancellationToken) -> Uuid {
+    serde_json::from_value(call(app, command, lifetime).await["id"].clone()).expect("session id")
+}
+
+async fn run(app: &AppService, session_id: Uuid, sql: &str) -> Vec<RunEvent> {
+    let events = Mutex::new(Vec::new());
+    app.run(
+        RunRequest {
+            run_id: Uuid::now_v7(),
+            session_id,
+            text: sql.into(),
+            target: Target::Cursor { cursor: 0 },
+            mode: RunMode::Statement,
+            confirmed: true,
+            keep_results: None,
+            bypass_cache: None,
+        },
+        |event| {
+            events.lock().unwrap().push(event);
+            std::future::ready(true)
+        },
+    )
+    .await
+    .expect("run");
+    let events = events.into_inner().unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, RunEvent::Error { .. })),
+        "{sql} failed"
+    );
+    events
+}

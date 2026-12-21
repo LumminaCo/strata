@@ -11,7 +11,7 @@ import { NumericAggregateBar } from "@/components/numeric-aggregate-bar";
 import type { ResultSet } from "@/components/result-grid";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import type { CatalogScope, Cell, ColumnMeta, ForeignKeyRef } from "@/ipc/bindings/protocol";
+import type { CatalogScope, Cell, ColumnMeta, ForeignKeyRef, Page } from "@/ipc/bindings/protocol";
 import { dispatch, errorMessage, runQuery } from "@/ipc/client";
 
 import type { CatalogEntry } from "./catalog-explorer";
@@ -43,6 +43,15 @@ export function buildTableDataQuery(options: {
   }
   const ordering = options.order ? ` ORDER BY ${quoteName(options.order, options.kind)}` : "";
   return `SELECT * FROM ${options.table}${predicate}${ordering}`;
+}
+
+function withPage(result: ResultSet, page: Page): ResultSet {
+  return {
+    ...result,
+    rows: [...result.rows, ...page.rows],
+    more: !page.exhausted,
+    capped: page.capped,
+  };
 }
 
 function tableName(entry: CatalogEntry) {
@@ -80,6 +89,8 @@ export function TableData({
     order: "",
     version: 0,
     bypassCache: false,
+    /** Continue past cached rows, which have no cursor to fetch from. */
+    resume: false,
   });
   const [result, setResult] = useState<ResultSet>();
   const [knownColumns, setKnownColumns] = useState<ColumnMeta[]>([]);
@@ -93,6 +104,7 @@ export function TableData({
   const sessionScopeKey = useRef<string | undefined>(undefined);
   const openingSession = useRef<Promise<string> | undefined>(undefined);
   const activeRun = useRef<Promise<void>>(Promise.resolve());
+  const loadedText = useRef("");
   const running = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const columnsRef = useRef<ColumnMeta[]>([]);
@@ -158,11 +170,12 @@ export function TableData({
 
   useEffect(() => {
     const queryLifetime = new AbortController();
+    const { resume, bypassCache } = applied;
     running.current = true;
     setBusy(true);
-    setFetching(false);
+    setFetching(resume);
     setError("");
-    setResult(undefined);
+    if (!resume) setResult(undefined);
     let runId: string | undefined;
     let activeSessionId: string | undefined;
 
@@ -170,9 +183,6 @@ export function TableData({
       try {
         await activeRun.current.catch(() => {});
         if (queryLifetime.signal.aborted) return;
-        const id = await ensureSession(queryLifetime.signal);
-        if (!id || queryLifetime.signal.aborted) return;
-        activeSessionId = id;
         const text = buildTableDataQuery({
           table: name,
           kind,
@@ -180,7 +190,31 @@ export function TableData({
           filter: applied.filter,
           order: applied.order,
         });
-        let cursor: string | undefined;
+        loadedText.current = text;
+        if (!bypassCache) {
+          const scope = await latest.current();
+          if (queryLifetime.signal.aborted) return;
+          const cached = await dispatch("cached_table_data", { scope, text });
+          if (cached) await loadResultGrid();
+          if (queryLifetime.signal.aborted) return;
+          if (cached) {
+            const { columns, rows, more, capped, ...cache } = cached;
+            columnsRef.current = columns;
+            setKnownColumns(columns);
+            setResult({ id: crypto.randomUUID(), index: 0, columns, rows, more, capped, cache });
+            return;
+          }
+        }
+        const id = await ensureSession(queryLifetime.signal);
+        if (!id || queryLifetime.signal.aborted) return;
+        activeSessionId = id;
+        let live: ResultSet | undefined;
+        let failed = false;
+        const show = (next: ResultSet) => {
+          live = next;
+          // The cached rows stay on screen until the live ones reach past them.
+          if (!resume) setResult(next);
+        };
         await loadResultGrid();
         if (queryLifetime.signal.aborted) return;
         const executeOn = async (sessionId: string) => {
@@ -193,54 +227,39 @@ export function TableData({
               target: { selection: [0, text.length] },
               mode: "statement",
               confirmed: false,
-              bypassCache: applied.bypassCache,
+              // The cache was already read above, without a session.
+              bypassCache: true,
             },
             (event) => {
               if (queryLifetime.signal.aborted) return;
               switch (event.type) {
                 case "resultStart":
-                  cursor = event.cursorId;
                   columnsRef.current = event.columns;
                   setKnownColumns(event.columns);
-                  setResult({
-                    id: cursor,
+                  show({
+                    id: event.cursorId,
                     columns: event.columns,
                     index: 0,
                     rows: event.rows,
                     more: false,
                     capped: false,
-                    ...(event.cachedAt !== undefined && event.cacheExpiresAt !== undefined
-                      ? {
-                          cache: {
-                            cachedAt: event.cachedAt,
-                            expiresAt: event.cacheExpiresAt,
-                            ...(event.originalElapsedMs !== undefined
-                              ? { originalElapsedMs: event.originalElapsedMs }
-                              : {}),
-                          },
-                        }
-                      : {}),
                   });
                   break;
                 case "rows":
-                  if (event.cursorId === cursor)
-                    setResult(
-                      (state) => state && { ...state, rows: [...state.rows, ...event.rows] },
-                    );
+                  if (live && event.cursorId === live.id)
+                    show({ ...live, rows: [...live.rows, ...event.rows] });
                   break;
                 case "resultPaused":
                 case "resultEnd":
-                  if (event.cursorId === cursor)
-                    setResult(
-                      (state) =>
-                        state && {
-                          ...state,
-                          more: event.type === "resultPaused",
-                          capped: event.type === "resultEnd" && event.capped,
-                        },
-                    );
+                  if (live && event.cursorId === live.id)
+                    show({
+                      ...live,
+                      more: event.type === "resultPaused",
+                      capped: event.type === "resultEnd" && event.capped,
+                    });
                   break;
                 case "error":
+                  failed = true;
                   setError(event.error.message);
               }
             },
@@ -270,12 +289,24 @@ export function TableData({
             throw error;
           }
         }
+        if (!resume || failed || !live || queryLifetime.signal.aborted) return;
+        if (live.more) {
+          const page = await dispatch("fetch_more", {
+            sessionId: activeSessionId,
+            cursorId: live.id,
+            count: 500,
+          });
+          if (queryLifetime.signal.aborted) return;
+          live = withPage(live, page);
+        }
+        setResult(live);
       } catch (error) {
         if (!queryLifetime.signal.aborted) setError(errorMessage(error));
       } finally {
         if (!queryLifetime.signal.aborted) {
           running.current = false;
           setBusy(false);
+          setFetching(false);
         }
       }
     })();
@@ -290,29 +321,31 @@ export function TableData({
   }, [name, kind, applied, scopeKey]);
 
   async function fetchRows() {
+    if (running.current || !result?.more) return;
+    if (result.cache) {
+      setApplied((state) => ({
+        ...state,
+        version: state.version + 1,
+        bypassCache: true,
+        resume: true,
+      }));
+      return;
+    }
     const sessionId = session.current;
-    if (running.current || !result?.more || !sessionId) return;
+    if (!sessionId) return;
+    // The session outlives a result, so a late page or error may belong to the one before.
+    const run = activeRun.current;
+    const stale = () => activeRun.current !== run || lifetime.current?.signal.aborted;
     running.current = true;
     setBusy(true);
     setFetching(true);
     try {
       const page = await dispatch("fetch_more", { sessionId, cursorId: result.id, count: 500 });
-      if (session.current !== sessionId || lifetime.current?.signal.aborted) return;
-      setResult(
-        (state) =>
-          state && {
-            ...state,
-            rows: [...state.rows, ...page.rows],
-            more: !page.exhausted,
-            capped: page.capped,
-          },
-      );
+      if (!stale()) setResult((state) => state && withPage(state, page));
     } catch (error) {
-      if (session.current === sessionId && !lifetime.current?.signal.aborted) {
-        setError(errorMessage(error));
-      }
+      if (!stale()) setError(errorMessage(error));
     } finally {
-      if (session.current === sessionId && !lifetime.current?.signal.aborted) {
+      if (!stale()) {
         running.current = false;
         setBusy(false);
         setFetching(false);
@@ -328,8 +361,9 @@ export function TableData({
       filter: applied.filter,
       countOnly: true,
     });
+    const cached = !!result?.cache;
     const reusableSessionId =
-      !running.current && !result?.more && sessionScopeKey.current === scopeKey
+      !running.current && (cached || !result?.more) && sessionScopeKey.current === scopeKey
         ? session.current
         : undefined;
     if (reusableSessionId) {
@@ -343,7 +377,8 @@ export function TableData({
             target: { selection: [0, text.length] },
             mode: "statement",
             confirmed: false,
-            keepResults: true,
+            // Cached rows do not live in the session, so there is nothing to keep.
+            keepResults: !cached,
           },
           (event) => {
             if (lifetime.current?.signal.aborted) return;
@@ -384,12 +419,30 @@ export function TableData({
     }
   }
 
+  /** The whole value of a cell. The grid only holds the start of long and binary ones. */
+  async function fullCell(result: ResultSet, row: number, column: number): Promise<Cell> {
+    const cell = result.rows[row]?.[column] ?? null;
+    if (!needsFullCellRead(cell, result.columns[column]?.kind)) return cell;
+    if (result.cache) {
+      return dispatch("cached_table_cell", {
+        scope: await latest.current(),
+        text: loadedText.current,
+        cachedAt: result.cache.cachedAt,
+        row,
+        column,
+      });
+    }
+    const sessionId = session.current;
+    if (!sessionId) return cell;
+    return dispatch("get_cell", { sessionId, cursorId: result.id, row, column });
+  }
+
   async function value(row: number, column: number) {
     const sessionId = session.current;
     const meta: ColumnMeta | undefined = result?.columns[column];
-    if (!result || !sessionId || !meta) return;
+    if (!result || !meta) return;
     try {
-      const cell = await dispatch("get_cell", { sessionId, cursorId: result.id, row, column });
+      const cell = await fullCell(result, row, column);
       if (session.current === sessionId && !lifetime.current?.signal.aborted)
         onValue(meta.name, cell, meta.kind);
     } catch (error) {
@@ -402,16 +455,12 @@ export function TableData({
     const meta: ColumnMeta | undefined = result.columns[column];
     const target = meta?.foreign_key;
     if (!meta || !target) return;
-    let cell = result.rows[row]?.[column] ?? null;
-    if (cell === null) return;
-    const sessionId = session.current;
-    if (sessionId && needsFullCellRead(cell, meta.kind)) {
-      try {
-        cell = await dispatch("get_cell", { sessionId, cursorId: result.id, row, column });
-      } catch (error) {
-        setError(errorMessage(error));
-        return;
-      }
+    let cell: Cell;
+    try {
+      cell = await fullCell(result, row, column);
+    } catch (error) {
+      setError(errorMessage(error));
+      return;
     }
     if (cell === null) return;
     onFollowForeignKey({ entry, target, value: cell, columnKind: meta.kind });
@@ -430,6 +479,7 @@ export function TableData({
             order,
             version: state.version + 1,
             bypassCache: false,
+            resume: false,
           }));
           setCount(undefined);
         }}
@@ -448,6 +498,7 @@ export function TableData({
               order,
               version: state.version + 1,
               bypassCache: false,
+              resume: false,
             }));
             setCount(undefined);
           }}
@@ -511,6 +562,7 @@ export function TableData({
                 ...state,
                 version: state.version + 1,
                 bypassCache: true,
+                resume: false,
               }));
               setCount(undefined);
             }}

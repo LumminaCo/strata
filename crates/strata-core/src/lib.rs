@@ -12,7 +12,7 @@ use ts_rs::TS;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub use session::{Batch, Core, Limits, ResultSnapshot};
+pub use session::{Batch, Core, Limits, ResultSnapshot, preview_rows};
 
 pub type Result<T> = std::result::Result<T, CoreError>;
 
@@ -358,7 +358,7 @@ pub trait DbConnection: Send {
     fn is_closed(&self) -> bool;
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Deserialize, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Table,
@@ -396,7 +396,7 @@ pub struct ObjectPage {
     pub has_more: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct TableColumn {
     pub name: String,
     pub db_type: String,
@@ -407,7 +407,7 @@ pub struct TableColumn {
     pub comment: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct Definition {
     pub name: String,
     pub sql: String,
@@ -420,7 +420,7 @@ pub struct ObjectReference {
     pub name: String,
 }
 
-#[derive(Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct TableDetail {
     pub columns: Vec<TableColumn>,
     pub constraints: Vec<Definition>,

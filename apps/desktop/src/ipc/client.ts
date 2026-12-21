@@ -10,6 +10,7 @@ import type {
   NextResult,
   ObjectReference,
   ObjectDetails,
+  CachedTableData,
   ResolvedObject,
   CatalogSnapshot,
   CliStatus,
@@ -86,7 +87,15 @@ interface Commands {
     ResolvedObject | null,
   ];
   resolve_object: [{ scope: CatalogScope; reference: ObjectReference }, CatalogObject | null];
-  object_details: [{ scope: CatalogScope; object: CatalogObject }, ObjectDetails];
+  object_details: [
+    { scope: CatalogScope; object: CatalogObject; refresh?: boolean },
+    ObjectDetails,
+  ];
+  cached_table_data: [{ scope: CatalogScope; text: string }, CachedTableData | null];
+  cached_table_cell: [
+    { scope: CatalogScope; text: string; cachedAt: number; row: number; column: number },
+    Cell,
+  ];
   open_inspection_session: [{ scope: CatalogScope }, SessionInfo];
 
   settings_get: [undefined, Settings];

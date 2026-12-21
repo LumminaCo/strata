@@ -133,11 +133,7 @@ impl AppService {
 
         let started = Instant::now();
         let started_at = strata_engine::now_ms();
-        let cache_ttl = if settings.query_cache_enabled {
-            Duration::from_secs(u64::from(settings.query_cache_ttl_s))
-        } else {
-            Duration::ZERO
-        };
+        let cache_ttl = settings.query_cache_ttl();
         let cache_max_bytes = (settings.query_cache_max_mb as usize).saturating_mul(1024 * 1024);
         let bypass_cache = request.bypass_cache.unwrap_or(false);
         let transaction_open = self
@@ -162,13 +158,21 @@ impl AppService {
             && let Ok(resolution_path) =
                 self.engine.core().resolution_path(request.session_id).await
         {
-            Some(QueryCacheKey {
-                connection_id: session.connection_id,
-                database: session.database.read().await.clone(),
-                resolution_path,
-                mode,
-                row_cap: limits.row_cap,
-                sql: normalized_sql,
+            Some(match &session.inspected_database {
+                Some(database) => inspection::table_key(
+                    session.connection_id,
+                    database.clone(),
+                    limits.row_cap,
+                    normalized_sql,
+                ),
+                None => QueryCacheKey {
+                    connection_id: session.connection_id,
+                    database: session.database.read().await.clone(),
+                    resolution_path,
+                    mode,
+                    row_cap: limits.row_cap,
+                    sql: normalized_sql,
+                },
             })
         } else {
             None
@@ -194,6 +198,7 @@ impl AppService {
             if !bypass_cache
                 && let Some(key) = &cache_key
                 && let Some(hit) = self.query_cache.get(key, cache_ttl).await
+                && !hit.result.more
             {
                 let span = &plan.spans[0];
                 let (cursor_id, mut preview_rows) = self
@@ -354,6 +359,9 @@ impl AppService {
                     self.query_cache
                         .invalidate_database(session.connection_id, &db)
                         .await;
+                    self.metadata
+                        .invalidate_details(session.connection_id)
+                        .await;
                 }
                 if span.kind_hint == StmtClass::Ddl && !matches!(request.mode, RunMode::Explain) {
                     self.metadata
@@ -396,30 +404,32 @@ impl AppService {
                 .await
                 .unwrap_or(false);
             if !tx_still_open {
-                if captured.exhausted {
-                    if let Ok(Some(snapshot)) = self
+                // A table keeps its first rows even when it has more to fetch.
+                if (captured.exhausted || session.inspected_database.is_some())
+                    && let Ok(Some(snapshot)) = self
                         .engine
                         .core()
                         .snapshot_result(request.session_id, captured.cursor_id)
                         .await
-                    {
-                        self.query_cache
-                            .put(
-                                key,
-                                CachedQueryResult {
-                                    columns: captured.columns,
-                                    rows: snapshot.rows,
-                                    capped: snapshot.capped,
-                                    messages: captured.messages,
-                                    original_elapsed_ms: elapsed_ms(started),
-                                    cached_at_ms: strata_engine::now_ms(),
-                                },
-                                cache_ttl,
-                                cache_max_bytes,
-                            )
-                            .await;
-                    }
-                } else {
+                {
+                    self.query_cache
+                        .put(
+                            key.clone(),
+                            CachedQueryResult {
+                                columns: captured.columns.clone(),
+                                rows: snapshot.rows,
+                                capped: snapshot.capped,
+                                more: snapshot.more,
+                                messages: captured.messages.clone(),
+                                original_elapsed_ms: elapsed_ms(started),
+                                cached_at_ms: strata_engine::now_ms(),
+                            },
+                            cache_ttl,
+                            cache_max_bytes,
+                        )
+                        .await;
+                }
+                if !captured.exhausted {
                     *session.pending_cache.lock().await = Some(PendingCache {
                         cursor_id: captured.cursor_id,
                         key,

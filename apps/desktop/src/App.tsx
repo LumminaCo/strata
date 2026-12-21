@@ -587,7 +587,11 @@ export function App() {
     const label = `${entry.object.schema}.${entry.object.name}`;
     try {
       const scope = await data.scope(entry.connection, entry.database, true);
-      const details = await dispatch("object_details", { scope, object: entry.object });
+      const details = await dispatch("object_details", {
+        scope,
+        object: entry.object,
+        refresh: true,
+      });
       await navigator.clipboard.writeText(details.ddl);
       data.setNotice(`Copied DDL for ${label}.`);
     } catch (error) {

@@ -3,6 +3,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -45,6 +46,15 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Zero when the cache is off.
+    pub fn query_cache_ttl(&self) -> Duration {
+        if self.query_cache_enabled {
+            Duration::from_secs(u64::from(self.query_cache_ttl_s))
+        } else {
+            Duration::ZERO
+        }
+    }
+
     pub fn limits(&self) -> strata_core::Limits {
         strata_core::Limits {
             fetch_size: self.fetch_size,

@@ -18,6 +18,7 @@ import { dispatch, errorMessage } from "@/ipc/client";
 import { buildSelectQuery, isRelationObject } from "./catalog-context-menu";
 import type { CatalogEntry } from "./catalog-explorer";
 import { EnvironmentNote } from "./query-bar";
+import { QueryCacheBadge } from "./query-cache-badge";
 import { TableData } from "./table-data";
 import { TableStructure } from "./table-structure";
 
@@ -113,7 +114,9 @@ export function TableInspector({
   );
   const appliedRequest = useRef(subject.requestId);
   const [details, setDetails] = useState<ObjectDetails>();
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const latestLoad = useRef(0);
   const detailsFor = useRef<Inspection | undefined>(undefined);
   const controls = useRef(credentials);
   controls.current = credentials;
@@ -129,33 +132,34 @@ export function TableInspector({
     detailsFor.current = undefined;
     setDetails(undefined);
     setError("");
+    return () => {
+      latestLoad.current++;
+    };
   }, [current]);
 
   useEffect(() => {
     if (shouldDeferObjectDetails(current, section)) return;
     if (detailsFor.current === current) return;
-    let visible = true;
-    let settled = false;
-    detailsFor.current = current;
-    setError("");
-    void controls
-      .current(current)
-      .then((scope) => dispatch("object_details", { scope, object: current.object }))
-      .then(
-        (value) => {
-          settled = true;
-          if (visible) setDetails(value);
-        },
-        (error: unknown) => {
-          if (detailsFor.current === current) detailsFor.current = undefined;
-          if (visible) setError(errorMessage(error));
-        },
-      );
-    return () => {
-      visible = false;
-      if (!settled && detailsFor.current === current) detailsFor.current = undefined;
-    };
+    void loadDetails(current, false);
   }, [current, section]);
+
+  async function loadDetails(entry: Inspection, refresh: boolean) {
+    const load = ++latestLoad.current;
+    detailsFor.current = entry;
+    setLoading(true);
+    setError("");
+    try {
+      const scope = await controls.current(entry);
+      const value = await dispatch("object_details", { scope, object: entry.object, refresh });
+      if (load === latestLoad.current) setDetails(value);
+    } catch (error) {
+      if (load !== latestLoad.current) return;
+      detailsFor.current = undefined;
+      setError(errorMessage(error));
+    } finally {
+      if (load === latestLoad.current) setLoading(false);
+    }
+  }
 
   function move(amount: number) {
     setPath((path) => ({
@@ -332,6 +336,17 @@ export function TableInspector({
         </header>
       )}
       <div className="table-inspector-content">{content}</div>
+      {/* The Data section shows the state of its own rows. */}
+      {details?.cache && !(section === "Data" && table) && (
+        <div className="table-data-status">
+          <QueryCacheBadge
+            cachedAt={details.cache.cachedAt}
+            expiresAt={details.cache.expiresAt}
+            disabled={loading}
+            onRefresh={() => void loadDetails(current, true)}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -64,8 +64,8 @@ export function QueryCacheBadge({
       : "";
   const tooltip =
     state === "expired"
-      ? `Cached result expired.${originalDetail} Click Refresh or re-run to query the database.`
-      : `Served from query cache (expires in ${remainingLabel}).${originalDetail} Click Refresh to query the database.`;
+      ? `Cached result expired.${originalDetail} Click Refresh to read the database.`
+      : `Served from cache (expires in ${remainingLabel}).${originalDetail} Click Refresh to read the database.`;
 
   return (
     <div className="query-cache-status" data-state={state}>
@@ -92,7 +92,7 @@ export function QueryCacheBadge({
           variant="link"
           size="text"
           disabled={disabled}
-          title="Re-run query against the database (bypass cache)"
+          title="Read from the database again (bypass cache)"
           onClick={onRefresh}
         >
           Refresh

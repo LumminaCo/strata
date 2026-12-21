@@ -1,10 +1,11 @@
 use serde::Serialize;
-use strata_core::{DbKind, Object, ObjectKind, Result, TableDetail};
+use strata_core::{ColumnMeta, DbKind, Object, Result, preview_rows};
+use strata_engine::{CachedQueryHit, wire_rows};
 use strata_sql::{Dialect, relation_at};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::{AppService, CatalogScope};
+use crate::{AppService, CacheMode, CatalogScope, QueryCacheKey, WireCell};
 
 #[derive(Serialize, TS)]
 pub struct ResolvedObject {
@@ -14,9 +15,34 @@ pub struct ResolvedObject {
 }
 
 #[derive(Serialize, TS)]
-pub struct ObjectDetails {
-    pub detail: Option<TableDetail>,
-    pub ddl: String,
+#[serde(rename_all = "camelCase")]
+pub struct CachedTableData {
+    #[ts(type = "ColumnMeta[]")]
+    pub columns: Vec<ColumnMeta>,
+    #[ts(type = "Cell[][]")]
+    pub rows: Vec<Vec<WireCell>>,
+    pub more: bool,
+    pub capped: bool,
+    #[ts(type = "number")]
+    pub cached_at: i64,
+    #[ts(type = "number")]
+    pub expires_at: i64,
+    pub original_elapsed_ms: u32,
+}
+
+impl From<CachedQueryHit> for CachedTableData {
+    fn from(hit: CachedQueryHit) -> Self {
+        let result = &hit.result;
+        Self {
+            columns: result.columns.clone(),
+            rows: wire_rows(preview_rows(&result.columns, &result.rows)),
+            more: result.more,
+            capped: result.capped,
+            cached_at: hit.cached_at_ms,
+            expires_at: hit.expires_at_ms,
+            original_elapsed_ms: result.original_elapsed_ms,
+        }
+    }
 }
 
 impl AppService {
@@ -91,28 +117,41 @@ impl AppService {
         }))
     }
 
-    pub(crate) async fn object_details(
+    /// The stored rows of a table, read without connecting to the database.
+    pub(crate) async fn cached_table(
         &self,
         scope: &CatalogScope,
-        object: &Object,
-    ) -> Result<ObjectDetails> {
-        let catalog = self.metadata.catalog(&self.engine, scope).await?;
-        let ddl = catalog.ddl(object);
-        let details = async {
-            if matches!(
-                object.kind,
-                ObjectKind::Table
-                    | ObjectKind::View
-                    | ObjectKind::ForeignTable
-                    | ObjectKind::MaterializedView
-            ) {
-                catalog.table_detail(object).await.map(Some)
-            } else {
-                Ok(None)
-            }
+        text: &str,
+    ) -> Result<Option<CachedQueryHit>> {
+        let settings = self.engine.config().settings;
+        let kind = self.engine.profile(scope.connection_id)?.kind;
+        let Some(sql) = strata_sql::cache_key_sql(text, dialect(kind)) else {
+            return Ok(None);
         };
-        let (ddl, detail) = tokio::try_join!(ddl, details)?;
-        Ok(ObjectDetails { ddl, detail })
+        let key = table_key(
+            scope.connection_id,
+            strata_engine::database(&self.engine, scope)?,
+            settings.row_cap,
+            sql,
+        );
+        Ok(self.query_cache.get(&key, settings.query_cache_ttl()).await)
+    }
+}
+
+/// Inspection sessions always start on the profile's default schema, so the key needs no session.
+pub(crate) fn table_key(
+    connection_id: Uuid,
+    database: String,
+    row_cap: usize,
+    sql: String,
+) -> QueryCacheKey {
+    QueryCacheKey {
+        connection_id,
+        database,
+        resolution_path: Vec::new(),
+        mode: CacheMode::Table,
+        row_cap,
+        sql,
     }
 }
 

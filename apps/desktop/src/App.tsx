@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import type { EditorState } from "@codemirror/state";
 import {
@@ -65,6 +66,7 @@ import { CatalogPalette, DatabasePicker, SchemaPicker } from "@/features/catalog
 import { SettingsDialog } from "@/features/settings";
 import { QueryCacheBadge } from "@/features/query-cache-badge";
 import { QueryElapsedTime } from "@/features/query-elapsed-time";
+import { QueryMessages } from "@/features/query-messages";
 import {
   QueryNotificationStack,
   appendQueryToast,
@@ -342,6 +344,8 @@ export function App() {
     const native = getCurrentWindow();
     const unlisten = native.onCloseRequested((event) => {
       event.preventDefault();
+      // Without an answer, the native side offers to force the window closed.
+      void invoke("acknowledge_close").catch(() => {});
       if (update.installing.current) return;
       const close = () => {
         void windowState.current
@@ -1899,14 +1903,7 @@ export function App() {
                           />
                         </div>
                       ) : active.messages.length ? (
-                        <div className="query-messages" role="log" aria-label="Query messages">
-                          {active.messages.map((message, index) => (
-                            <div key={index} data-level={message.level}>
-                              <span>{message.level}</span>
-                              <span>{message.text}</span>
-                            </div>
-                          ))}
-                        </div>
+                        <QueryMessages key={tab?.id} messages={active.messages} />
                       ) : (
                         <div className="results-empty">
                           {waitingForResults ? (

@@ -1311,22 +1311,22 @@ body[data-tab-dragging="true"] * {
   padding: 8px 12px;
   font: 12px/1.6 var(--editor-font);
 }
-.query-messages > div {
+.query-message {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
   gap: var(--space-2);
   padding: 4px 0;
   border-bottom: 1px solid var(--border);
 }
-.query-messages > div > span:first-child {
+.query-message > span:first-child {
   color: var(--muted-foreground);
   text-transform: lowercase;
 }
-.query-messages > div > span:last-child {
+.query-message > span:last-child {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.query-messages > div[data-level="error"] > span:first-child {
+.query-message[data-level="error"] > span:first-child {
   color: var(--env-prod);
 }
 

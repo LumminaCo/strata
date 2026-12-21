@@ -19,6 +19,7 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+webkit2gtk = { version = "2", features = ["v2_40"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

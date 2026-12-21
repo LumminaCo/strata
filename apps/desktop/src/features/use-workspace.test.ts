@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  addMessage,
+  applyActivityChanges,
   applyResultStart,
   canReuseSessionPassword,
   beginQueryActivity,
   finishQueryActivity,
   idle,
   removeResultTabs,
+  settleWithin,
   updateTabFilePath,
   type Activity,
 } from "@/features/use-workspace";
@@ -327,5 +330,26 @@ describe("temporary credentials after a profile edit", () => {
     for (const edit of edits) {
       expect(canReuseSessionPassword(profile, { ...profile, ...edit })).toBe(false);
     }
+  });
+});
+
+describe("batched query events", () => {
+  it("applies queued changes in order without touching other tabs", () => {
+    const other = activityWithOneResult();
+    const next = applyActivityChanges({ other }, [
+      { id: "tab", change: addMessage("info", "first") },
+      { id: "tab", change: addMessage("error", "second", true) },
+    ]);
+    expect(next.other).toBe(other);
+    expect(next.tab?.messages.map((message) => message.text)).toEqual(["first", "second"]);
+    expect(next.tab?.selected).toBe("messages");
+  });
+});
+
+describe("closing database sessions", () => {
+  it("does not let a failed or unresponsive session block the window from closing", async () => {
+    const lost = Promise.reject(new Error("Timed out"));
+    await expect(settleWithin([lost, Promise.resolve()], 60_000)).resolves.toBeUndefined();
+    await expect(settleWithin([new Promise(() => {})], 5)).resolves.toBeUndefined();
   });
 });

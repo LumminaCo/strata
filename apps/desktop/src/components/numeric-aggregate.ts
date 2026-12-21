@@ -224,16 +224,17 @@ export function parseNumericCell(cell: Cell, columnKind?: string): ParsedNumeric
   };
 }
 
-function collectSelectedValues(
+function visitSelectedCells(
   selection: GridSelection | undefined,
   rows: Cell[][],
   columns: ColumnMeta[],
   rowIndices: number[] | undefined,
-): ParsedNumeric[] {
-  if (!selection) return [];
+  add: (cell: Cell, columnKind?: string) => void,
+) {
+  if (!selection) return;
   const visibleRows = rowIndices?.length ?? rows.length;
   const columnCount = columns.length;
-  if (visibleRows === 0 || columnCount === 0) return [];
+  if (visibleRows === 0 || columnCount === 0) return;
 
   const ranges: Readonly<Rectangle>[] = [];
   if (selection.current) {
@@ -241,94 +242,123 @@ function collectSelectedValues(
   }
   const selectedRows = selection.rows.length > 0 ? selection.rows.toArray() : [];
   const selectedCols = selection.columns.length > 0 ? selection.columns.toArray() : [];
-
-  if (ranges.length === 0 && selectedRows.length === 0 && selectedCols.length === 0) {
-    return [];
-  }
-
-  const values: ParsedNumeric[] = [];
-  const pushCell = (visibleRow: number, column: number) => {
-    if (visibleRow < 0 || visibleRow >= visibleRows || column < 0 || column >= columnCount) return;
-    const cell = rows[rowIndices?.[visibleRow] ?? visibleRow]?.[column] ?? null;
-    const parsed = parseNumericCell(cell, columns[column]?.kind);
-    if (parsed) values.push(parsed);
+  const visitCell = (visibleRow: number, column: number) => {
+    add(rows[rowIndices?.[visibleRow] ?? visibleRow]?.[column] ?? null, columns[column]?.kind);
   };
 
-  // Fast path: a single contiguous rectangular range with no row/column blending.
-  if (ranges.length === 1 && selectedRows.length === 0 && selectedCols.length === 0) {
-    const rect = ranges[0];
-    if (!rect) return values;
-    const startRow = Math.max(0, rect.y);
-    const endRow = Math.min(visibleRows, rect.y + rect.height);
-    const startCol = Math.max(0, rect.x);
-    const endCol = Math.min(columnCount, rect.x + rect.width);
-    for (let row = startRow; row < endRow; row++) {
-      for (let col = startCol; col < endCol; col++) {
-        pushCell(row, col);
+  // Only overlapping kinds of selection can reach the same cell twice.
+  const sources =
+    ranges.length + (selectedRows.length > 0 ? 1 : 0) + (selectedCols.length > 0 ? 1 : 0);
+  const seen = sources > 1 ? new Set<number>() : undefined;
+  const visitRect = (x: number, y: number, width: number, height: number) => {
+    const endRow = Math.min(visibleRows, y + height);
+    const endCol = Math.min(columnCount, x + width);
+    for (let row = Math.max(0, y); row < endRow; row++) {
+      for (let col = Math.max(0, x); col < endCol; col++) {
+        if (seen) {
+          const key = row * columnCount + col;
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        visitCell(row, col);
       }
     }
-    return values;
-  }
-
-  // Fast path: only whole rows selected.
-  if (ranges.length === 0 && selectedRows.length > 0 && selectedCols.length === 0) {
-    for (const row of selectedRows) {
-      if (row < 0 || row >= visibleRows) continue;
-      for (let col = 0; col < columnCount; col++) {
-        pushCell(row, col);
-      }
-    }
-    return values;
-  }
-
-  // Fast path: only whole columns selected.
-  if (ranges.length === 0 && selectedRows.length === 0 && selectedCols.length > 0) {
-    for (const col of selectedCols) {
-      if (col < 0 || col >= columnCount) continue;
-      for (let row = 0; row < visibleRows; row++) {
-        pushCell(row, col);
-      }
-    }
-    return values;
-  }
-
-  // General path: multiple ranges or mixed selections; deduplicate cell coordinates.
-  const seen = new Set<number>();
-  const visit = (row: number, col: number) => {
-    if (row < 0 || row >= visibleRows || col < 0 || col >= columnCount) return;
-    const key = row * columnCount + col;
-    if (seen.has(key)) return;
-    seen.add(key);
-    pushCell(row, col);
   };
 
-  for (const rect of ranges) {
-    const startRow = Math.max(0, rect.y);
-    const endRow = Math.min(visibleRows, rect.y + rect.height);
-    const startCol = Math.max(0, rect.x);
-    const endCol = Math.min(columnCount, rect.x + rect.width);
-    for (let row = startRow; row < endRow; row++) {
-      for (let col = startCol; col < endCol; col++) {
-        visit(row, col);
+  for (const rect of ranges) visitRect(rect.x, rect.y, rect.width, rect.height);
+  for (const row of selectedRows) visitRect(0, row, columnCount, 1);
+  for (const col of selectedCols) visitRect(col, 0, 1, visibleRows);
+}
+
+/** Aggregates without keeping a value per cell, because a selection can span millions of them. */
+class NumericAccumulator {
+  count = 0;
+  private floatSum = 0;
+  private floatMin = Infinity;
+  private floatMax = -Infinity;
+  // Exact totals. Safe integers are summed as numbers, which is much cheaper than BigInt.
+  private exact = true;
+  private integerSum = 0;
+  private integerMin = Infinity;
+  private integerMax = -Infinity;
+  private mantissa = 0n;
+  private scale = 0;
+  private exactMin: ExactDecimal | undefined;
+  private exactMax: ExactDecimal | undefined;
+
+  add(cell: Cell, columnKind?: string) {
+    if (typeof cell === "number" && Number.isSafeInteger(cell)) {
+      if (columnKind && nonNumericColumnKinds.has(columnKind)) return;
+      this.addFloat(cell);
+      const sum = this.integerSum + cell;
+      if (Number.isSafeInteger(sum)) {
+        this.integerSum = sum;
+      } else {
+        this.addExact({ mantissa: BigInt(this.integerSum), scale: 0 });
+        this.integerSum = cell;
       }
+      if (cell < this.integerMin) this.integerMin = cell;
+      if (cell > this.integerMax) this.integerMax = cell;
+      return;
     }
+    const parsed = parseNumericCell(cell, columnKind);
+    if (!parsed) return;
+    this.addFloat(parsed.float);
+    if (!parsed.exact) this.exact = false;
+    if (!parsed.exact || !this.exact) return;
+    this.addExact(parsed.exact);
+    this.addExactBounds(parsed.exact);
   }
 
-  for (const row of selectedRows) {
-    if (row < 0 || row >= visibleRows) continue;
-    for (let col = 0; col < columnCount; col++) {
-      visit(row, col);
+  summary(): NumericAggregateSummary | null {
+    if (this.count === 0) return null;
+    if (!this.exact) {
+      return {
+        count: this.count,
+        sum: formatFloat(this.floatSum),
+        avg: formatFloat(this.floatSum / this.count),
+        min: formatFloat(this.floatMin),
+        max: formatFloat(this.floatMax),
+      };
     }
+    if (this.integerMin <= this.integerMax) {
+      this.addExact({ mantissa: BigInt(this.integerSum), scale: 0 });
+      this.integerSum = 0;
+      this.addExactBounds({ mantissa: BigInt(this.integerMin), scale: 0 });
+      this.addExactBounds({ mantissa: BigInt(this.integerMax), scale: 0 });
+    }
+    const avgScale = Math.min(
+      maxExactScale,
+      Math.max(minAvgPrecision, this.scale + extraAvgPrecision),
+    );
+    return {
+      count: this.count,
+      sum: formatExactDecimal({ mantissa: this.mantissa, scale: this.scale }),
+      avg: formatExactDecimal(divideExactDecimal(this.mantissa, this.scale, this.count, avgScale)),
+      min: formatExactDecimal(this.exactMin!),
+      max: formatExactDecimal(this.exactMax!),
+    };
   }
 
-  for (const col of selectedCols) {
-    if (col < 0 || col >= columnCount) continue;
-    for (let row = 0; row < visibleRows; row++) {
-      visit(row, col);
-    }
+  private addFloat(value: number) {
+    this.count++;
+    this.floatSum += value;
+    if (value < this.floatMin) this.floatMin = value;
+    if (value > this.floatMax) this.floatMax = value;
   }
 
-  return values;
+  private addExact(value: ExactDecimal) {
+    if (value.scale > this.scale) {
+      this.mantissa *= pow10(value.scale - this.scale);
+      this.scale = value.scale;
+    }
+    this.mantissa += value.mantissa * pow10(this.scale - value.scale);
+  }
+
+  private addExactBounds(value: ExactDecimal) {
+    if (!this.exactMin || compareExact(value, this.exactMin) < 0) this.exactMin = value;
+    if (!this.exactMax || compareExact(value, this.exactMax) > 0) this.exactMax = value;
+  }
 }
 
 export function summarizeSelection({
@@ -342,57 +372,9 @@ export function summarizeSelection({
   columns: ColumnMeta[];
   rowIndices?: number[];
 }): NumericAggregateSummary | null {
-  const values = collectSelectedValues(selection, rows, columns, rowIndices);
-  if (values.length === 0) return null;
-
-  const allExact = values.every((item) => item.exact !== null);
-  if (allExact) {
-    let maxScale = 0;
-    for (const item of values) {
-      if (item.exact && item.exact.scale > maxScale) {
-        maxScale = item.exact.scale;
-      }
-    }
-    let sumMantissa = 0n;
-    let min = values[0]!.exact!;
-    let max = values[0]!.exact!;
-    for (const item of values) {
-      const exact = item.exact!;
-      sumMantissa += exact.mantissa * pow10(maxScale - exact.scale);
-      if (compareExact(exact, min) < 0) min = exact;
-      if (compareExact(exact, max) > 0) max = exact;
-    }
-
-    const sumExact = normalizeExact(sumMantissa, maxScale);
-    const avgScale = Math.min(
-      maxExactScale,
-      Math.max(minAvgPrecision, maxScale + extraAvgPrecision),
-    );
-    const avgExact = divideExactDecimal(sumMantissa, maxScale, values.length, avgScale);
-
-    return {
-      count: values.length,
-      sum: formatExactDecimal(sumExact),
-      avg: formatExactDecimal(avgExact),
-      min: formatExactDecimal(min),
-      max: formatExactDecimal(max),
-    };
-  }
-
-  let sum = 0;
-  let min = values[0]!.float;
-  let max = values[0]!.float;
-  for (const item of values) {
-    sum += item.float;
-    if (item.float < min) min = item.float;
-    if (item.float > max) max = item.float;
-  }
-
-  return {
-    count: values.length,
-    sum: formatFloat(sum),
-    avg: formatFloat(sum / values.length),
-    min: formatFloat(min),
-    max: formatFloat(max),
-  };
+  const total = new NumericAccumulator();
+  visitSelectedCells(selection, rows, columns, rowIndices, (cell, columnKind) =>
+    total.add(cell, columnKind),
+  );
+  return total.summary();
 }

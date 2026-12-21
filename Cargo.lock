@@ -4854,6 +4854,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "webkit2gtk",
 ]
 
 [[package]]

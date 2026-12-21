@@ -16,6 +16,8 @@ const MAX_SINGLE_ENTRY_BYTES: usize = 16 * 1024 * 1024;
 pub enum CacheMode {
     Statement,
     Explain,
+    /// The Data section of a table. The only mode that may hold just the first rows.
+    Table,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -33,6 +35,7 @@ pub struct CachedQueryResult {
     pub columns: Vec<ColumnMeta>,
     pub rows: Vec<Vec<Cell>>,
     pub capped: bool,
+    pub more: bool,
     pub messages: Vec<(String, String)>,
     pub original_elapsed_ms: u32,
     pub cached_at_ms: i64,
@@ -151,7 +154,9 @@ impl QueryCache {
             ..
         } = &mut *state;
         entries.retain(|key, entry| {
-            let remove = key.connection_id == connection_id && key.database == database;
+            // Table entries hold the requested database, which a server may report differently.
+            let remove = key.connection_id == connection_id
+                && (key.database == database || key.mode == CacheMode::Table);
             if remove {
                 *total_bytes = total_bytes.saturating_sub(entry.bytes);
             }
@@ -270,6 +275,7 @@ mod tests {
             }],
             rows: vec![vec![Cell::Text(text.into())]],
             capped: false,
+            more: false,
             messages: Vec::new(),
             original_elapsed_ms: 42,
             cached_at_ms: now_ms(),
@@ -314,6 +320,18 @@ mod tests {
         cache.invalidate_database(conn_a, "db1").await;
         assert!(cache.get(&key1, ttl).await.is_none());
         assert!(cache.get(&key3, ttl).await.is_some());
+
+        // Table entries go too, whatever name their database was requested by.
+        let table = QueryCacheKey {
+            mode: CacheMode::Table,
+            ..sample_key(conn_a, "DB1", "SELECT 1")
+        };
+        cache
+            .put(table.clone(), sample_result("table"), ttl, max_bytes)
+            .await;
+        assert!(cache.get(&table, ttl).await.is_some());
+        cache.invalidate_database(conn_a, "db1").await;
+        assert!(cache.get(&table, ttl).await.is_none());
 
         // Connection invalidation drops remaining conn_a entries, keeps conn_b.
         cache

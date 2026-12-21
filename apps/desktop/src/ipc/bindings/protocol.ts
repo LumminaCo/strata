@@ -11,8 +11,14 @@ export type ObjectReference = { schema: string, name: string, };
 export type TableColumn = { name: string, db_type: string, nullable: boolean, default: string | null, identity: string, generated: string, comment: string | null, };
 export type Definition = { name: string, sql: string, related: ObjectReference | null, };
 export type TableDetail = { columns: Array<TableColumn>, constraints: Array<Definition>, indexes: Array<Definition>, referenced_by: Array<Definition>, size_bytes: number, };
-export type ObjectDetails = { detail: TableDetail | null, ddl: string, };
+export type DetailsCache = { cachedAt: number, expiresAt: number, };
+export type ObjectDetails = { detail: TableDetail | null, ddl: string, 
+/**
+ * Set when these details were read earlier and kept.
+ */
+cache: DetailsCache | null, };
 export type ResolvedObject = { database: string, object: Object, column: string | null, };
+export type CachedTableData = { columns: ColumnMeta[], rows: Cell[][], more: boolean, capped: boolean, cachedAt: number, expiresAt: number, originalElapsedMs: number, };
 export type CatalogScope = { connectionId: string, database: string | null, password: string | null, };
 export type CatalogSnapshot = { objects: Array<Object>, columns: Record<string, string[]>, hasMoreTables: boolean, };
 export type HistoryItem = { id: number, connectionId: string, source: string, sql: string, startedAt: number, durationMs: number, rows: number, status: string, error: string | null, };

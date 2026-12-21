@@ -19,12 +19,12 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub use cli::CliStatus;
-pub use inspection::{ObjectDetails, ResolvedObject};
+pub use inspection::{CachedTableData, ResolvedObject};
 pub use protocol::*;
 pub use strata_engine::broker_main;
 pub use strata_engine::{
-    CacheMode, CachedQueryResult, CatalogScope, CatalogSnapshot, Engine, Metadata, QueryCache,
-    QueryCacheKey, WireCell,
+    CacheMode, CachedQueryResult, CatalogScope, CatalogSnapshot, DetailsCache, Engine, Metadata,
+    ObjectDetails, QueryCache, QueryCacheKey, WireCell,
 };
 
 pub struct AppService {
@@ -51,6 +51,8 @@ struct Session {
     schema: RwLock<Option<String>>,
     password: Option<Secret>,
     production: bool,
+    /// Set on the sessions that read the Data section of a table.
+    inspected_database: Option<String>,
     lifetime: CancellationToken,
     control: Mutex<RunControl>,
     pending_cache: Mutex<Option<PendingCache>>,
@@ -176,7 +178,7 @@ impl AppService {
                 if let Some(database) = database {
                     profile.database = database;
                 }
-                self.open_session(profile, schema, password, lifetime)
+                self.open_session(profile, schema, password, false, lifetime)
                     .await
                     .and_then(json)
             }
@@ -243,13 +245,12 @@ impl AppService {
                                         columns: pending.columns,
                                         rows: snapshot.rows,
                                         capped: snapshot.capped,
+                                        more: snapshot.more,
                                         messages: pending.messages,
                                         original_elapsed_ms: elapsed_ms(pending.started),
                                         cached_at_ms: strata_engine::now_ms(),
                                     },
-                                    std::time::Duration::from_secs(u64::from(
-                                        settings.query_cache_ttl_s,
-                                    )),
+                                    settings.query_cache_ttl(),
                                     (settings.query_cache_max_mb as usize)
                                         .saturating_mul(1024 * 1024),
                                 )
@@ -473,9 +474,15 @@ impl AppService {
                 self.resolve_at(&scope, session_id, schema.as_deref(), &text, offset)
                     .await?,
             ),
-            Command::ObjectDetails { scope, object } => {
-                json(self.object_details(&scope, &object).await?)
-            }
+            Command::ObjectDetails {
+                scope,
+                object,
+                refresh,
+            } => json(
+                self.metadata
+                    .object_details(&self.engine, &scope, &object, refresh)
+                    .await?,
+            ),
             Command::ResolveObject { scope, reference } => {
                 let dialect = inspection::dialect(self.engine.profile(scope.connection_id)?.kind);
                 let object = self
@@ -489,6 +496,30 @@ impl AppService {
                     .await?;
                 json(object)
             }
+            Command::CachedTableData { scope, text } => json(
+                self.cached_table(&scope, &text)
+                    .await?
+                    .map(CachedTableData::from),
+            ),
+            Command::CachedTableCell {
+                scope,
+                text,
+                cached_at,
+                row,
+                column,
+            } => {
+                let cell = self
+                    .cached_table(&scope, &text)
+                    .await?
+                    .filter(|hit| hit.cached_at_ms == cached_at)
+                    .and_then(|hit| hit.result.rows.get(row)?.get(column).cloned())
+                    .ok_or_else(|| {
+                        CoreError::config(
+                            "The cached rows are no longer available. Refresh to read this value",
+                        )
+                    })?;
+                json(WireCell::from(cell))
+            }
             Command::OpenInspectionSession { scope } => {
                 let mut profile = self.engine.profile(scope.connection_id)?;
                 profile.read_only = true;
@@ -500,6 +531,7 @@ impl AppService {
                         profile.clone(),
                         None,
                         scope.password.clone(),
+                        true,
                         lifetime.clone(),
                     )
                     .await;
@@ -514,7 +546,7 @@ impl AppService {
                                 .release_idle_catalog(scope.connection_id)
                                 .await =>
                     {
-                        self.open_session(profile, None, scope.password, lifetime)
+                        self.open_session(profile, None, scope.password, true, lifetime)
                             .await?
                     }
                     Err(error) => return Err(error),
@@ -555,6 +587,9 @@ impl AppService {
                     let db = session.database.read().await.clone();
                     self.query_cache
                         .invalidate_database(session.connection_id, &db)
+                        .await;
+                    self.metadata
+                        .invalidate_details(session.connection_id)
                         .await;
                 } else {
                     self.engine.core().rollback(session_id).await?;
@@ -749,6 +784,7 @@ impl AppService {
         profile: Profile,
         schema: Option<String>,
         password: Option<String>,
+        inspection: bool,
         lifetime: CancellationToken,
     ) -> Result<SessionInfo> {
         if lifetime.is_cancelled() {
@@ -757,6 +793,7 @@ impl AppService {
         let connection_id = profile.id;
         let kind = profile.kind;
         let production = profile.env == Environment::Prod;
+        let inspected_database = inspection.then(|| profile.database.clone());
         let started = Instant::now();
         let stored_password = password.clone().map(Secret::new);
         let id = self
@@ -792,6 +829,7 @@ impl AppService {
                 schema: RwLock::new(session_schema),
                 password: stored_password,
                 production,
+                inspected_database,
                 lifetime,
                 control: Mutex::default(),
                 pending_cache: Mutex::default(),

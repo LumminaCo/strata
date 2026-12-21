@@ -414,10 +414,23 @@ pub enum Command {
     ObjectDetails {
         scope: crate::CatalogScope,
         object: strata_core::Object,
+        #[serde(default)]
+        refresh: bool,
     },
     ResolveObject {
         scope: crate::CatalogScope,
         reference: strata_core::ObjectReference,
+    },
+    CachedTableData {
+        scope: crate::CatalogScope,
+        text: String,
+    },
+    CachedTableCell {
+        scope: crate::CatalogScope,
+        text: String,
+        cached_at: i64,
+        row: usize,
+        column: usize,
     },
     OpenInspectionSession {
         scope: crate::CatalogScope,
@@ -549,8 +562,10 @@ fn typescript_bindings() {
         strata_core::TableColumn::decl(&cfg),
         strata_core::Definition::decl(&cfg),
         strata_core::TableDetail::decl(&cfg),
+        crate::DetailsCache::decl(&cfg),
         crate::ObjectDetails::decl(&cfg),
         crate::ResolvedObject::decl(&cfg),
+        crate::CachedTableData::decl(&cfg),
         crate::CatalogScope::decl(&cfg),
         crate::CatalogSnapshot::decl(&cfg),
         HistoryItem::decl(&cfg),

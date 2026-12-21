@@ -61,6 +61,22 @@ pub struct ResultSnapshot {
     pub columns: Vec<ColumnMeta>,
     pub rows: Vec<Vec<Cell>>,
     pub capped: bool,
+    /// The cursor is paused, so these are only its first rows.
+    pub more: bool,
+}
+
+/// Rows as the grid shows them. Long values are shortened.
+pub fn preview_rows(columns: &[ColumnMeta], rows: &[Vec<Cell>]) -> Vec<Vec<Cell>> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .map(|(index, cell)| {
+                    preview_cell(cell, columns.get(index).map(|column| column.kind))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 struct Cursor {
@@ -523,13 +539,14 @@ impl Core {
         else {
             return Ok(None);
         };
-        if value.stream.is_some() || value.next_columns.is_some() || value.columns.is_empty() {
+        if value.next_columns.is_some() || value.columns.is_empty() {
             return Ok(None);
         }
         Ok(Some(ResultSnapshot {
             columns: value.columns.clone(),
             rows: value.rows.clone(),
             capped: value.capped,
+            more: value.stream.is_some(),
         }))
     }
 
@@ -544,17 +561,7 @@ impl Core {
         let mut state = session.state.lock().await;
         session.ensure_open(&state)?;
         state.discard().await?;
-        let previews = rows
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .enumerate()
-                    .map(|(index, cell)| {
-                        preview_cell(cell, columns.get(index).map(|column| column.kind))
-                    })
-                    .collect()
-            })
-            .collect();
+        let previews = preview_rows(&columns, &rows);
         let cursor = Uuid::now_v7();
         let delivered = rows.len();
         state.cursor = Some(Cursor {
@@ -759,17 +766,7 @@ impl SessionState {
         Ok(Batch {
             cursor: cursor.id,
             columns: cursor.columns.clone(),
-            rows: cursor.rows[from..delivered]
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .enumerate()
-                        .map(|(index, cell)| {
-                            preview_cell(cell, cursor.columns.get(index).map(|column| column.kind))
-                        })
-                        .collect()
-                })
-                .collect(),
+            rows: preview_rows(&cursor.columns, &cursor.rows[from..delivered]),
             fetched: delivered,
             exhausted,
             next_result,

@@ -953,7 +953,10 @@ export function App() {
     }
     await openForeignKeyTable({
       connection: profile,
-      database: active.session?.database ?? tab?.database ?? profile.database,
+      database:
+        profile.kind === "oracle"
+          ? (tab?.database ?? profile.database)
+          : (active.session?.database ?? tab?.database ?? profile.database),
       target,
       value,
       columnKind: meta.kind,

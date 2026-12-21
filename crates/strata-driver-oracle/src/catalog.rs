@@ -17,6 +17,7 @@ const AUTOCOMPLETE_COLUMNS_TIMEOUT_MS: u32 = 8_000;
 pub struct Catalog<S> {
     pub session: Mutex<S>,
     pub service: String,
+    pub owns_session: bool,
 }
 
 impl<S: std::borrow::Borrow<Session>> Catalog<S> {
@@ -491,6 +492,12 @@ impl<S: std::borrow::Borrow<Session> + Send> Introspector for Catalog<S> {
             name = target.name;
         }
         Ok(None)
+    }
+
+    async fn close(&self) {
+        if self.owns_session {
+            self.session.lock().await.borrow().close_session().await;
+        }
     }
 }
 

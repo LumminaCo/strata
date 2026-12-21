@@ -55,16 +55,32 @@ pub(super) fn encode(value: impl Serialize) -> Reply {
     serde_json::to_value(value).map_err(|_| CoreError::config("Could not encode broker response"))
 }
 
+async fn close_all(conns: Vec<Physical>) {
+    for mut conn in conns {
+        conn.db.close().await;
+    }
+}
+
 impl Broker {
     pub(super) async fn sweep(&self) {
+        let mut evicted = Vec::new();
         self.pools.lock().await.retain(|_, pool| {
             if let Ok(mut idle) = pool.idle.try_lock() {
-                idle.retain(|conn| conn.last_used.elapsed() < Duration::from_secs(60));
+                let mut kept = Vec::with_capacity(idle.len());
+                for conn in idle.drain(..) {
+                    if conn.last_used.elapsed() < Duration::from_secs(60) {
+                        kept.push(conn);
+                    } else {
+                        evicted.push(conn);
+                    }
+                }
+                *idle = kept;
                 !idle.is_empty() || Arc::strong_count(pool) > 1
             } else {
                 true
             }
         });
+        close_all(evicted).await;
     }
 
     async fn pool(&self, p: &Profile) -> Result<Arc<Pool>> {
@@ -107,17 +123,35 @@ impl Broker {
             &p.tls,
             &p.options,
         ))?;
-        let mut idle = pool.idle.lock().await;
-        idle.retain(|c| !c.db.is_closed() && c.last_used.elapsed() < Duration::from_secs(60));
-        if let Some(i) = idle
-            .iter()
-            .position(|c| c.target == target && c.secret.expose() == secret.expose())
-        {
-            return Ok(idle.swap_remove(i));
+        let mut evicted = Vec::new();
+        let reused = {
+            let mut idle = pool.idle.lock().await;
+            let mut kept = Vec::with_capacity(idle.len());
+            for conn in idle.drain(..) {
+                if !conn.db.is_closed() && conn.last_used.elapsed() < Duration::from_secs(60) {
+                    kept.push(conn);
+                } else {
+                    evicted.push(conn);
+                }
+            }
+            *idle = kept;
+            if let Some(i) = idle
+                .iter()
+                .position(|c| c.target == target && c.secret.expose() == secret.expose())
+            {
+                Some(idle.swap_remove(i))
+            } else {
+                // Replace an idle connection before opening a different target in its slot.
+                if let Some(replaced) = idle.pop() {
+                    evicted.push(replaced);
+                }
+                None
+            }
+        };
+        close_all(evicted).await;
+        if let Some(reused) = reused {
+            return Ok(reused);
         }
-        // Replace an idle connection before opening a different target in its slot.
-        idle.pop();
-        drop(idle);
         let driver: &dyn Driver = match p.kind {
             DbKind::Postgres => &Postgres,
             DbKind::SqlServer => &SqlServer,
@@ -139,8 +173,10 @@ impl Broker {
             .map_err(|_| CoreError::Timeout)??;
         let (p, password, settings, op) = match request {
             Request::Release(id) => {
-                if let Some(pool) = self.pools.lock().await.get(&id) {
-                    pool.idle.lock().await.clear();
+                let pool = self.pools.lock().await.get(&id).cloned();
+                if let Some(pool) = pool {
+                    let evicted: Vec<_> = pool.idle.lock().await.drain(..).collect();
+                    close_all(evicted).await;
                 }
                 return send(&mut io, &encode(())).await;
             }
@@ -177,68 +213,81 @@ impl Broker {
                 permit.map_err(|_| CoreError::Timeout)?.map_err(|_| CoreError::Cancelled)?,
         };
         let mut physical = self.checkout(&pool, &p, secret).await?;
-        let conn = &mut *physical.db;
-        conn.set_read_only(p.read_only).await?;
-        conn.set_statement_timeout(settings.timeout).await?;
-        let restore_schema = if p.kind == DbKind::Oracle && settings.schema.is_some() {
-            conn.server_info().await?.schema
-        } else {
-            None
-        };
-        if let Some(schema) = &settings.schema {
-            conn.set_schema(schema).await?;
-        }
-        if settings.output {
-            conn.set_dbms_output(true).await?;
-            physical.reusable = false;
-        }
-        if settings.explain {
-            conn.set_explain(true).await?;
-            physical.reusable = false;
-        }
-        let mut transaction = false;
-        loop {
-            let begin = matches!(op, Op::Begin);
-            let finish = matches!(op, Op::Finish(_));
-            if (begin && transaction) || (finish && !transaction) {
-                return Err(CoreError::config("Unexpected transaction boundary"));
-            }
-            let cancel = physical.db.cancel_handle();
-            let result = tokio::select! {
-                biased;
-                _ = io.peek(&mut byte) => {
-                    let _ = timeout(Duration::from_secs(2), cancel()).await;
-                    return Ok(());
-                },
-                result = physical.run(&p, op) => result,
+        let mut disconnected = false;
+        let outcome: Result<()> = async {
+            let conn = &mut *physical.db;
+            conn.set_read_only(p.read_only).await?;
+            conn.set_statement_timeout(settings.timeout).await?;
+            let restore_schema = if p.kind == DbKind::Oracle && settings.schema.is_some() {
+                conn.server_info().await?.schema
+            } else {
+                None
             };
-            if result.is_err() {
+            if let Some(schema) = &settings.schema {
+                conn.set_schema(schema).await?;
+            }
+            if settings.output {
+                conn.set_dbms_output(true).await?;
                 physical.reusable = false;
             }
-            if begin && result.is_ok() {
-                transaction = true;
+            if settings.explain {
+                conn.set_explain(true).await?;
+                physical.reusable = false;
             }
-            if finish {
-                transaction = false;
+            let mut transaction = false;
+            loop {
+                let begin = matches!(op, Op::Begin);
+                let finish = matches!(op, Op::Finish(_));
+                if (begin && transaction) || (finish && !transaction) {
+                    return Err(CoreError::config("Unexpected transaction boundary"));
+                }
+                let cancel = physical.db.cancel_handle();
+                let result = tokio::select! {
+                    biased;
+                    _ = io.peek(&mut byte) => {
+                        let _ = timeout(Duration::from_secs(2), cancel()).await;
+                        disconnected = true;
+                        physical.reusable = false;
+                        return Ok(());
+                    },
+                    result = physical.run(&p, op) => result,
+                };
+                if result.is_err() {
+                    physical.reusable = false;
+                }
+                if begin && result.is_ok() {
+                    transaction = true;
+                }
+                if finish {
+                    transaction = false;
+                }
+                send(io, &result).await?;
+                if !transaction {
+                    break;
+                }
+                // The permit stays with this socket until commit, rollback or EOF.
+                // Dropping a disconnected transaction drops the underlying DB session.
+                op = receive(io).await?;
             }
-            send(io, &result).await?;
-            if !transaction {
-                break;
+            if physical.reusable
+                && let Some(schema) = restore_schema
+            {
+                physical.reusable = physical.db.set_schema(&schema).await.is_ok();
             }
-            // The permit stays with this socket until commit, rollback or EOF.
-            // Dropping a disconnected transaction drops the underlying DB session.
-            op = receive(io).await?;
+            Ok(())
         }
-        if physical.reusable
-            && let Some(schema) = restore_schema
+        .await;
+        if outcome.is_ok()
+            && !disconnected
+            && physical.reusable
+            && physical.db.reset_session().await.is_ok()
         {
-            physical.reusable = physical.db.set_schema(&schema).await.is_ok();
-        }
-        if physical.reusable && physical.db.reset_session().await.is_ok() {
             physical.last_used = Instant::now();
             pool.idle.lock().await.push(physical);
+        } else {
+            physical.db.close().await;
         }
-        Ok(())
+        outcome
     }
 }
 

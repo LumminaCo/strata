@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sijms/go-ora/v2/network"
 )
 
 func TestHandshakeAndErrorFrames(t *testing.T) {
@@ -56,5 +61,42 @@ func TestNormalizeBindsConvertsWholeNumbersToInt64(t *testing.T) {
 	}
 	if normalized[4] != nil {
 		t.Fatalf("expected nil bind, got %#v", normalized[4])
+	}
+}
+
+func TestConnectErrorPreservesOracleDiagnostics(t *testing.T) {
+	auth := connectError(&network.OracleError{ErrCode: 1017, ErrMsg: "ORA-01017: invalid username/password; logon denied\n"})
+	if auth.Code != "auth" || auth.Message != "Authentication failed" {
+		t.Fatalf("unexpected auth error: %+v", auth)
+	}
+
+	limit := connectError(&network.OracleError{ErrCode: 2391, ErrMsg: "ORA-02391: exceeded simultaneous SESSIONS_PER_USER limit\n"})
+	if limit.Code != "connect" || !strings.Contains(limit.Message, "ORA-02391") || !strings.Contains(limit.Message, "Shared session") {
+		t.Fatalf("unexpected session limit error: %+v", limit)
+	}
+
+	service := connectError(network.NewOracleError(12514))
+	if service.Code != "connect" || !strings.Contains(service.Message, "ORA-12514") {
+		t.Fatalf("unexpected service error: %+v", service)
+	}
+
+	shortCode := connectError(network.NewOracleError(28))
+	if shortCode.Code != "connect" || shortCode.Message != "ORA-00028" {
+		t.Fatalf("unexpected short ORA error: %+v", shortCode)
+	}
+
+	deadline := connectError(context.DeadlineExceeded)
+	if deadline.Code != "timeout" {
+		t.Fatalf("expected timeout code for deadline exceeded, got %+v", deadline)
+	}
+
+	reset := connectError(network.ErrConnReset)
+	if reset.Code != "timeout" {
+		t.Fatalf("expected timeout code for connection reset, got %+v", reset)
+	}
+
+	transport := connectError(errors.New("dial tcp 10.0.0.1:1521: i/o timeout"))
+	if transport.Code != "connect" || transport.Message != "Could not connect to Oracle" {
+		t.Fatalf("unexpected generic transport error: %+v", transport)
 	}
 }

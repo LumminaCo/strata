@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v2/network"
 )
 
 const version = 1
@@ -330,13 +331,36 @@ func connect(p params) (*connection, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		_ = db.Close()
-		info := safeError(err)
-		if info.Code == "ORA-01017" {
-			return nil, failure{Code: "auth", Message: "Authentication failed"}
-		}
-		return nil, failure{Code: "connect", Message: "Could not connect to Oracle"}
+		return nil, connectError(err)
 	}
 	return &connection{db: db, conn: conn, socket: dialer}, nil
+}
+
+func connectError(err error) failure {
+	info := safeError(err)
+	switch {
+	case info.Code == "ORA-01017":
+		return failure{Code: "auth", Message: "Authentication failed"}
+	case info.Code == "timeout":
+		return failure{Code: "timeout", Message: "The Oracle connection timed out"}
+	case info.Code == "ORA-02391":
+		detail := strings.TrimRight(info.Message, ". \r\n")
+		if detail == "" {
+			detail = "exceeded simultaneous SESSIONS_PER_USER limit"
+		}
+		return failure{
+			Code:    "connect",
+			Message: fmt.Sprintf("ORA-02391: %s. Switch this connection to Shared session or Connection pool in connection settings to reuse sessions", detail),
+		}
+	case strings.HasPrefix(info.Code, "ORA-"):
+		detail := strings.TrimSpace(info.Message)
+		if detail == "" || detail == info.Code {
+			return failure{Code: "connect", Message: info.Code}
+		}
+		return failure{Code: "connect", Message: fmt.Sprintf("%s: %s", info.Code, detail)}
+	default:
+		return failure{Code: "connect", Message: "Could not connect to Oracle"}
+	}
 }
 
 func (c *connection) exec(ctx context.Context, query string, bind ...any) (sql.Result, error) {
@@ -573,16 +597,35 @@ func safeError(err error) failure {
 	if errors.Is(err, context.Canceled) {
 		return failure{Code: "cancelled", Message: "The Oracle query was cancelled"}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, network.ErrConnReset) {
 		return failure{Code: "timeout", Message: "The Oracle operation timed out"}
 	}
-	message := err.Error()
+	var oraErr *network.OracleError
+	if errors.As(err, &oraErr) && oraErr.ErrCode > 0 {
+		code := fmt.Sprintf("ORA-%05d", oraErr.ErrCode)
+		if code == "ORA-01013" {
+			return failure{Code: "cancelled", Message: "The Oracle query was cancelled"}
+		}
+		message := strings.TrimSpace(oraErr.Error())
+		if strings.HasPrefix(message, code+": ") {
+			message = strings.TrimSpace(strings.TrimPrefix(message, code+": "))
+		} else if short := fmt.Sprintf("ORA-%d", oraErr.ErrCode); strings.HasPrefix(message, short+": ") {
+			message = strings.TrimSpace(strings.TrimPrefix(message, short+": "))
+		} else if message == short || message == code {
+			message = ""
+		}
+		if message == "" {
+			message = code
+		}
+		return failure{Code: code, Message: message}
+	}
+	message := strings.TrimSpace(err.Error())
 	if strings.HasPrefix(message, "ORA-") && len(message) >= 9 {
 		code := message[:9]
 		if code == "ORA-01013" {
 			return failure{Code: "cancelled", Message: "The Oracle query was cancelled"}
 		}
-		return failure{Code: code, Message: strings.TrimPrefix(message, code+": ")}
+		return failure{Code: code, Message: strings.TrimSpace(strings.TrimPrefix(message, code+": "))}
 	}
 	return failure{Code: "bridge", Message: "The Oracle driver did not complete the operation"}
 }

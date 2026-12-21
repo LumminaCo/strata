@@ -90,6 +90,9 @@ export function TableData({
   const [gridAggregate, setGridAggregate] = useState<NumericAggregateSummary | null>(null);
   const [aggregateFn, setAggregateFn] = useState<AggregateFunction>(readAggregateFunction);
   const session = useRef<string | undefined>(undefined);
+  const sessionScopeKey = useRef<string | undefined>(undefined);
+  const openingSession = useRef<Promise<string> | undefined>(undefined);
+  const activeRun = useRef<Promise<void>>(Promise.resolve());
   const running = useRef(false);
   const lifetime = useRef<AbortController | null>(null);
   const columnsRef = useRef<ColumnMeta[]>([]);
@@ -97,6 +100,7 @@ export function TableData({
   latest.current = credentials;
   const name = tableName(entry);
   const kind = entry.connection.kind;
+  const scopeKey = `${entry.connection.id ?? ""}:${entry.database}`;
 
   useEffect(() => {
     columnsRef.current = [];
@@ -104,25 +108,71 @@ export function TableData({
   }, [name, entry.database, entry.connection.id]);
 
   useEffect(() => {
-    const lifetime = new AbortController();
-    session.current = undefined;
+    const handle = new AbortController();
+    lifetime.current = handle;
+    return () => {
+      handle.abort();
+      const id = session.current;
+      session.current = undefined;
+      sessionScopeKey.current = undefined;
+      openingSession.current = undefined;
+      if (id) {
+        void dispatch("close_session", { sessionId: id }).catch(() => {});
+      }
+    };
+  }, [scopeKey]);
+
+  async function ensureSession(signal: AbortSignal): Promise<string | undefined> {
+    const sessionLifetime = lifetime.current;
+    if (session.current && sessionScopeKey.current === scopeKey) {
+      return session.current;
+    }
+    if (openingSession.current) {
+      const opened = await openingSession.current;
+      if (signal.aborted || sessionLifetime?.signal.aborted || lifetime.current !== sessionLifetime)
+        return undefined;
+      return opened;
+    }
+    const scope = await latest.current();
+    if (signal.aborted || sessionLifetime?.signal.aborted || lifetime.current !== sessionLifetime)
+      return undefined;
+    const opening = dispatch("open_inspection_session", { scope }).then(
+      (connected) => connected.id,
+    );
+    openingSession.current = opening;
+    try {
+      const id = await opening;
+      if (openingSession.current === opening) openingSession.current = undefined;
+      if (sessionLifetime?.signal.aborted || lifetime.current !== sessionLifetime) {
+        await dispatch("close_session", { sessionId: id }).catch(() => {});
+        return undefined;
+      }
+      session.current = id;
+      sessionScopeKey.current = scopeKey;
+      return id;
+    } catch (error) {
+      if (openingSession.current === opening) openingSession.current = undefined;
+      throw error;
+    }
+  }
+
+  useEffect(() => {
+    const queryLifetime = new AbortController();
     running.current = true;
     setBusy(true);
     setFetching(false);
     setError("");
     setResult(undefined);
-    let id: string | undefined;
-    async function load() {
+    let runId: string | undefined;
+    let activeSessionId: string | undefined;
+
+    const runPromise = (async () => {
       try {
-        const scope = await latest.current();
-        if (lifetime.signal.aborted) return;
-        const connected = await dispatch("open_inspection_session", { scope });
-        id = connected.id;
-        if (lifetime.signal.aborted) {
-          await dispatch("close_session", { sessionId: id });
-          return;
-        }
-        session.current = id;
+        await activeRun.current.catch(() => {});
+        if (queryLifetime.signal.aborted) return;
+        const id = await ensureSession(queryLifetime.signal);
+        if (!id || queryLifetime.signal.aborted) return;
+        activeSessionId = id;
         const text = buildTableDataQuery({
           table: name,
           kind,
@@ -132,86 +182,112 @@ export function TableData({
         });
         let cursor: string | undefined;
         await loadResultGrid();
-        if (lifetime.signal.aborted) return;
-        await runQuery(
-          {
-            runId: crypto.randomUUID(),
-            sessionId: id,
-            text,
-            target: { selection: [0, text.length] },
-            mode: "statement",
-            confirmed: false,
-            bypassCache: applied.bypassCache,
-          },
-          (event) => {
-            if (lifetime.signal.aborted) return;
-            switch (event.type) {
-              case "resultStart":
-                cursor = event.cursorId;
-                columnsRef.current = event.columns;
-                setKnownColumns(event.columns);
-                setResult({
-                  id: cursor,
-                  columns: event.columns,
-                  index: 0,
-                  rows: event.rows,
-                  more: false,
-                  capped: false,
-                  ...(event.cachedAt !== undefined && event.cacheExpiresAt !== undefined
-                    ? {
-                        cache: {
-                          cachedAt: event.cachedAt,
-                          expiresAt: event.cacheExpiresAt,
-                          ...(event.originalElapsedMs !== undefined
-                            ? { originalElapsedMs: event.originalElapsedMs }
-                            : {}),
+        if (queryLifetime.signal.aborted) return;
+        const executeOn = async (sessionId: string) => {
+          runId = crypto.randomUUID();
+          await runQuery(
+            {
+              runId,
+              sessionId,
+              text,
+              target: { selection: [0, text.length] },
+              mode: "statement",
+              confirmed: false,
+              bypassCache: applied.bypassCache,
+            },
+            (event) => {
+              if (queryLifetime.signal.aborted) return;
+              switch (event.type) {
+                case "resultStart":
+                  cursor = event.cursorId;
+                  columnsRef.current = event.columns;
+                  setKnownColumns(event.columns);
+                  setResult({
+                    id: cursor,
+                    columns: event.columns,
+                    index: 0,
+                    rows: event.rows,
+                    more: false,
+                    capped: false,
+                    ...(event.cachedAt !== undefined && event.cacheExpiresAt !== undefined
+                      ? {
+                          cache: {
+                            cachedAt: event.cachedAt,
+                            expiresAt: event.cacheExpiresAt,
+                            ...(event.originalElapsedMs !== undefined
+                              ? { originalElapsedMs: event.originalElapsedMs }
+                              : {}),
+                          },
+                        }
+                      : {}),
+                  });
+                  break;
+                case "rows":
+                  if (event.cursorId === cursor)
+                    setResult(
+                      (state) => state && { ...state, rows: [...state.rows, ...event.rows] },
+                    );
+                  break;
+                case "resultPaused":
+                case "resultEnd":
+                  if (event.cursorId === cursor)
+                    setResult(
+                      (state) =>
+                        state && {
+                          ...state,
+                          more: event.type === "resultPaused",
+                          capped: event.type === "resultEnd" && event.capped,
                         },
-                      }
-                    : {}),
-                });
-                break;
-              case "rows":
-                if (event.cursorId === cursor)
-                  setResult((state) => state && { ...state, rows: [...state.rows, ...event.rows] });
-                break;
-              case "resultPaused":
-              case "resultEnd":
-                if (event.cursorId === cursor)
-                  setResult(
-                    (state) =>
-                      state && {
-                        ...state,
-                        more: event.type === "resultPaused",
-                        capped: event.type === "resultEnd" && event.capped,
-                      },
-                  );
-                break;
-              case "error":
-                setError(event.error.message);
+                    );
+                  break;
+                case "error":
+                  setError(event.error.message);
+              }
+            },
+          );
+        };
+        try {
+          await executeOn(id);
+        } catch (error) {
+          const message = errorMessage(error);
+          if (
+            !queryLifetime.signal.aborted &&
+            (message.includes("Session does not exist") ||
+              message.includes("disconnected") ||
+              message.includes("Oracle bridge") ||
+              message.includes("connection closed"))
+          ) {
+            if (session.current === id) {
+              session.current = undefined;
+              sessionScopeKey.current = undefined;
             }
-          },
-        );
+            void dispatch("close_session", { sessionId: id }).catch(() => {});
+            const reopened = await ensureSession(queryLifetime.signal);
+            if (!reopened || queryLifetime.signal.aborted) return;
+            activeSessionId = reopened;
+            await executeOn(reopened);
+          } else {
+            throw error;
+          }
+        }
       } catch (error) {
-        if (!lifetime.signal.aborted) setError(errorMessage(error));
+        if (!queryLifetime.signal.aborted) setError(errorMessage(error));
       } finally {
-        if (!lifetime.signal.aborted) {
+        if (!queryLifetime.signal.aborted) {
           running.current = false;
           setBusy(false);
         }
       }
-    }
-    void load();
-    return () => {
-      lifetime.abort();
-      if (id) void dispatch("close_session", { sessionId: id }).catch(() => {});
-    };
-  }, [name, kind, applied, entry.database, entry.connection.id]);
+    })();
+    activeRun.current = runPromise;
 
-  useEffect(() => {
-    const handle = new AbortController();
-    lifetime.current = handle;
-    return () => handle.abort();
-  }, []);
+    return () => {
+      queryLifetime.abort();
+      if (activeSessionId && runId) {
+        void dispatch("stop", { sessionId: activeSessionId, runId }).catch(() => {});
+      }
+    };
+  }, [name, kind, applied, scopeKey]);
 
   async function fetchRows() {
     const sessionId = session.current;
@@ -245,17 +321,47 @@ export function TableData({
   }
 
   async function countRows() {
+    const text = buildTableDataQuery({
+      table: name,
+      kind,
+      columns: columnsRef.current,
+      filter: applied.filter,
+      countOnly: true,
+    });
+    const reusableSessionId =
+      !running.current && !result?.more && sessionScopeKey.current === scopeKey
+        ? session.current
+        : undefined;
+    if (reusableSessionId) {
+      running.current = true;
+      try {
+        await runQuery(
+          {
+            runId: crypto.randomUUID(),
+            sessionId: reusableSessionId,
+            text,
+            target: { selection: [0, text.length] },
+            mode: "statement",
+            confirmed: false,
+            keepResults: true,
+          },
+          (event) => {
+            if (lifetime.current?.signal.aborted) return;
+            if (event.type === "resultStart") setCount(event.rows[0]?.[0]);
+            if (event.type === "error") setError(event.error.message);
+          },
+        );
+      } catch (error) {
+        setError(errorMessage(error));
+      } finally {
+        running.current = false;
+      }
+      return;
+    }
     let id: string | undefined;
     try {
       const scope = await latest.current();
       id = (await dispatch("open_inspection_session", { scope })).id;
-      const text = buildTableDataQuery({
-        table: name,
-        kind,
-        columns: columnsRef.current,
-        filter: applied.filter,
-        countOnly: true,
-      });
       await runQuery(
         {
           runId: crypto.randomUUID(),

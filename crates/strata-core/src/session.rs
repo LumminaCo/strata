@@ -645,7 +645,10 @@ impl Core {
             return Ok(());
         };
         session.closed.cancel();
-        session.state.lock().await.discard().await
+        let mut state = session.state.lock().await;
+        let result = state.discard().await;
+        state.connection.close().await;
+        result
     }
 }
 

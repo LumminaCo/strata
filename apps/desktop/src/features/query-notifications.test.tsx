@@ -2,11 +2,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DEFAULT_TOAST_DURATION_S,
+  MAX_TOAST_DURATION_S,
+  MIN_TOAST_DURATION_S,
+  NOTICE_TOAST_DURATION_MS,
   QueryNotificationStack,
+  TOAST_DURATION_MS,
   appendQueryToast,
+  createToastDismissTimer,
   formatElapsed,
   formatQueryToastDetail,
   formatQueryToastTitle,
+  resolveToastDurationMs,
+  toastDurationMs,
   type QueryCompletion,
 } from "@/features/query-notifications";
 import {
@@ -136,6 +144,7 @@ function createFakeAudioContext(state: AudioContextState = "running") {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   resetQuerySoundForTest();
 });
 
@@ -230,6 +239,28 @@ describe("QueryNotificationStack rendering", () => {
     expect(markup).toContain('data-status="error"');
     // Only the background tab ("tab-2") gets the "View tab" button.
     expect(markup.match(/View tab/g)?.length).toBe(1);
+    // Notice and query toasts all render the bottom countdown bar track, progress fill, and pause attribute.
+    expect(markup.match(/class="query-toast-timer"/g)?.length).toBe(3);
+    expect(markup.match(/class="query-toast-progress"/g)?.length).toBe(3);
+    expect(markup.match(/--toast-duration:3000ms/g)?.length).toBe(3);
+    expect(markup.match(/data-paused="false"/g)?.length).toBe(3);
+  });
+
+  it("applies custom durationMs from settings to both notices and query toasts", () => {
+    const markup = renderToStaticMarkup(
+      <QueryNotificationStack
+        activeTabId="tab-1"
+        notice="Saved SQL."
+        durationMs={resolveToastDurationMs(5)}
+        onDismissNotice={() => {}}
+        onDismissNotification={() => {}}
+        onViewTab={() => {}}
+        notifications={[sampleCompletion({ id: "a", tabId: "tab-1" })]}
+      />,
+    );
+
+    expect(markup.match(/class="query-toast-timer"/g)?.length).toBe(2);
+    expect(markup.match(/--toast-duration:5000ms/g)?.length).toBe(2);
   });
 
   it("renders nothing when there are no notifications or notices", () => {
@@ -244,6 +275,119 @@ describe("QueryNotificationStack rendering", () => {
       />,
     );
     expect(markup).toBe("");
+  });
+});
+
+describe("toast auto-dismiss timer", () => {
+  it("uses 3 seconds by default and clamps configured durations to 1..60 seconds", () => {
+    expect(DEFAULT_TOAST_DURATION_S).toBe(3);
+    expect(MIN_TOAST_DURATION_S).toBe(1);
+    expect(MAX_TOAST_DURATION_S).toBe(60);
+    expect(TOAST_DURATION_MS).toBe(3_000);
+    expect(NOTICE_TOAST_DURATION_MS).toBe(3_000);
+    expect(toastDurationMs("success")).toBe(3_000);
+    expect(toastDurationMs("error")).toBe(3_000);
+    expect(toastDurationMs("success", 5_000)).toBe(5_000);
+    expect(resolveToastDurationMs(undefined)).toBe(3_000);
+    expect(resolveToastDurationMs(Number.NaN)).toBe(3_000);
+    expect(resolveToastDurationMs(0)).toBe(1_000);
+    expect(resolveToastDurationMs(7)).toBe(7_000);
+    expect(resolveToastDurationMs(120)).toBe(60_000);
+  });
+
+  it("dismisses automatically after 3 seconds when not hovered", () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const timer = createToastDismissTimer(TOAST_DURATION_MS, onDismiss);
+
+    timer.start();
+    vi.advanceTimersByTime(2_999);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(timer.remainingMs()).toBe(0);
+  });
+
+  it("stops the countdown while paused on hover and resumes with the remaining time", () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const timer = createToastDismissTimer(TOAST_DURATION_MS, onDismiss);
+
+    timer.start();
+    vi.advanceTimersByTime(1_200);
+    timer.pause();
+    expect(timer.isPaused()).toBe(true);
+    expect(timer.remainingMs()).toBe(1_800);
+
+    // Staying hovered well past 3s keeps the toast open.
+    vi.advanceTimersByTime(15_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(timer.remainingMs()).toBe(1_800);
+
+    // Leaving hover resumes only the remaining 1.8s.
+    timer.resume();
+    expect(timer.isPaused()).toBe(false);
+    vi.advanceTimersByTime(1_799);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves exact remaining time across multiple hover cycles", () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const timer = createToastDismissTimer(TOAST_DURATION_MS, onDismiss);
+
+    timer.start();
+    vi.advanceTimersByTime(1_000);
+    timer.pause();
+    vi.advanceTimersByTime(5_000);
+    timer.resume();
+    vi.advanceTimersByTime(1_000);
+    timer.pause();
+    expect(timer.remainingMs()).toBe(1_000);
+
+    vi.advanceTimersByTime(4_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    timer.resume();
+    vi.advanceTimersByTime(999);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels pending dismissal when disposed", () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const timer = createToastDismissTimer(TOAST_DURATION_MS, onDismiss);
+
+    timer.start();
+    vi.advanceTimersByTime(1_000);
+    timer.dispose();
+    vi.advanceTimersByTime(10_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it("stays paused if hovered before starting and counts full 3s after resume", () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const timer = createToastDismissTimer(TOAST_DURATION_MS, onDismiss);
+
+    timer.pause();
+    timer.start();
+    vi.advanceTimersByTime(10_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(timer.remainingMs()).toBe(3_000);
+
+    timer.resume();
+    vi.advanceTimersByTime(2_999);
+    expect(onDismiss).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -34,6 +34,7 @@ pub struct Settings {
     pub confirm_production: bool,
     pub notify_on_query_complete: bool,
     pub notify_sound: bool,
+    pub notify_toast_duration_s: u32,
     pub statement_timeout_ms: u32,
     pub query_cache_enabled: bool,
     pub query_cache_ttl_s: u32,
@@ -65,6 +66,7 @@ impl Default for Settings {
             confirm_production: true,
             notify_on_query_complete: true,
             notify_sound: true,
+            notify_toast_duration_s: 3,
             statement_timeout_ms: 0,
             query_cache_enabled: true,
             query_cache_ttl_s: 120,
@@ -110,6 +112,7 @@ impl Config {
             || settings.agent_default_row_limit == 0
             || settings.agent_max_row_limit == 0
             || settings.agent_statement_timeout_s == 0
+            || !(1..=60).contains(&settings.notify_toast_duration_s)
             || !(1..=3_600).contains(&settings.query_cache_ttl_s)
             || !(4..=512).contains(&settings.query_cache_max_mb)
             || !(10..=32).contains(&settings.editor_font_size)

@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FocusEvent } from "react";
 
 import { EnvironmentTag } from "@/components/brand";
 import { DatabaseIcon } from "@/components/database-icon";
@@ -25,11 +25,171 @@ export interface QueryCompletion {
 }
 
 export const MAX_QUERY_TOASTS = 3;
-export const SUCCESS_TOAST_DURATION_MS = 6_500;
-export const ERROR_TOAST_DURATION_MS = 9_000;
+export const DEFAULT_TOAST_DURATION_S = 3;
+export const MIN_TOAST_DURATION_S = 1;
+export const MAX_TOAST_DURATION_S = 60;
+export const TOAST_DURATION_MS = DEFAULT_TOAST_DURATION_S * 1_000;
+export const SUCCESS_TOAST_DURATION_MS = TOAST_DURATION_MS;
+export const ERROR_TOAST_DURATION_MS = TOAST_DURATION_MS;
+export const NOTICE_TOAST_DURATION_MS = TOAST_DURATION_MS;
 
-export function toastDurationMs(status: QueryCompletion["status"]): number {
+export function resolveToastDurationMs(seconds?: number): number {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds)) {
+    return TOAST_DURATION_MS;
+  }
+  const clamped = Math.min(
+    MAX_TOAST_DURATION_S,
+    Math.max(MIN_TOAST_DURATION_S, Math.round(seconds)),
+  );
+  return clamped * 1_000;
+}
+
+export function toastDurationMs(
+  status: QueryCompletion["status"],
+  overrideDurationMs?: number,
+): number {
+  if (typeof overrideDurationMs === "number" && Number.isFinite(overrideDurationMs)) {
+    return Math.max(0, overrideDurationMs);
+  }
   return status === "error" ? ERROR_TOAST_DURATION_MS : SUCCESS_TOAST_DURATION_MS;
+}
+
+export interface ToastDismissClock {
+  now: () => number;
+  setTimeout: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
+  clearTimeout: (timer: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface ToastDismissTimer {
+  start(): void;
+  pause(): void;
+  resume(): void;
+  dispose(): void;
+  remainingMs(): number;
+  isPaused(): boolean;
+}
+
+const defaultClock: ToastDismissClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, delayMs) => globalThis.setTimeout(fn, delayMs),
+  clearTimeout: (timer) => globalThis.clearTimeout(timer),
+};
+
+export function createToastDismissTimer(
+  durationMs: number,
+  onDismiss: () => void,
+  clock: ToastDismissClock = defaultClock,
+): ToastDismissTimer {
+  let remaining = Math.max(0, durationMs);
+  let startedAt: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let paused = false;
+  let dismissed = false;
+  let disposed = false;
+
+  function clearScheduled() {
+    if (timer !== null) {
+      clock.clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function schedule() {
+    if (disposed || dismissed || paused || timer !== null) return;
+    startedAt = clock.now();
+    timer = clock.setTimeout(() => {
+      timer = null;
+      startedAt = null;
+      remaining = 0;
+      dismissed = true;
+      onDismiss();
+    }, remaining);
+  }
+
+  return {
+    start() {
+      schedule();
+    },
+    pause() {
+      if (disposed || dismissed || paused) return;
+      paused = true;
+      clearScheduled();
+      if (startedAt !== null) {
+        remaining = Math.max(0, remaining - (clock.now() - startedAt));
+        startedAt = null;
+      }
+    },
+    resume() {
+      if (disposed || dismissed || !paused) return;
+      paused = false;
+      schedule();
+    },
+    dispose() {
+      disposed = true;
+      clearScheduled();
+      startedAt = null;
+    },
+    remainingMs() {
+      if (startedAt !== null) {
+        return Math.max(0, remaining - (clock.now() - startedAt));
+      }
+      return remaining;
+    },
+    isPaused() {
+      return paused;
+    },
+  };
+}
+
+function useToastAutoDismiss(durationMs: number, onDismiss: () => void) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+  const timerRef = useRef<ToastDismissTimer | null>(null);
+
+  useEffect(() => {
+    const controller = createToastDismissTimer(durationMs, () => onDismissRef.current());
+    timerRef.current = controller;
+    if (pausedRef.current) {
+      controller.pause();
+    } else {
+      controller.start();
+    }
+    return () => {
+      controller.dispose();
+      if (timerRef.current === controller) {
+        timerRef.current = null;
+      }
+    };
+  }, [durationMs]);
+
+  useEffect(() => {
+    const controller = timerRef.current;
+    if (!controller) return;
+    if (paused) {
+      controller.pause();
+    } else {
+      controller.resume();
+      controller.start();
+    }
+  }, [paused]);
+
+  const pauseProps = {
+    onMouseEnter: () => setHovered(true),
+    onMouseLeave: () => setHovered(false),
+    onFocusCapture: () => setFocused(true),
+    onBlurCapture: (event: FocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        setFocused(false);
+      }
+    },
+  };
+
+  return { paused, pauseProps };
 }
 
 export function formatElapsed(elapsedMs: number): string {
@@ -92,34 +252,21 @@ export function appendQueryToast(
 
 interface QueryToastItemProps {
   notification: QueryCompletion;
+  durationMs?: number;
   isCurrentTab: boolean;
   onDismiss: (id: string) => void;
   onViewTab: (tabId: string) => void;
 }
 
-function QueryToastItem({ notification, isCurrentTab, onDismiss, onViewTab }: QueryToastItemProps) {
-  const duration = toastDurationMs(notification.status);
-  const [paused, setPaused] = useState(false);
-  const remainingRef = useRef(duration);
-  const startedAtRef = useRef<number | null>(null);
-  const onDismissRef = useRef(onDismiss);
-  onDismissRef.current = onDismiss;
-
-  useEffect(() => {
-    if (paused) return;
-    startedAtRef.current = Date.now();
-    const timer = setTimeout(() => {
-      onDismissRef.current(notification.id);
-    }, remainingRef.current);
-    return () => {
-      clearTimeout(timer);
-      if (startedAtRef.current !== null) {
-        const spent = Date.now() - startedAtRef.current;
-        remainingRef.current = Math.max(250, remainingRef.current - spent);
-        startedAtRef.current = null;
-      }
-    };
-  }, [notification.id, paused]);
+function QueryToastItem({
+  notification,
+  durationMs,
+  isCurrentTab,
+  onDismiss,
+  onViewTab,
+}: QueryToastItemProps) {
+  const duration = toastDurationMs(notification.status, durationMs);
+  const { paused, pauseProps } = useToastAutoDismiss(duration, () => onDismiss(notification.id));
 
   const title = formatQueryToastTitle(notification);
   const detail = formatQueryToastDetail(notification);
@@ -131,16 +278,10 @@ function QueryToastItem({ notification, isCurrentTab, onDismiss, onViewTab }: Qu
       className="query-toast"
       data-status={notification.status}
       data-paused={paused}
+      style={{ "--toast-duration": `${duration}ms` } as CSSProperties}
       role={isError ? "alert" : "status"}
       aria-live={isError ? "assertive" : "polite"}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setPaused(false);
-        }
-      }}
+      {...pauseProps}
     >
       <div className="query-toast-body">
         <div className="query-toast-header">
@@ -191,7 +332,47 @@ function QueryToastItem({ notification, isCurrentTab, onDismiss, onViewTab }: Qu
       >
         <X />
       </Button>
-      <span className="query-toast-progress" aria-hidden="true" />
+      <span className="query-toast-timer" aria-hidden="true">
+        <span key={duration} className="query-toast-progress" />
+      </span>
+    </div>
+  );
+}
+
+interface NoticeToastItemProps {
+  notice: string;
+  durationMs?: number;
+  onDismiss: () => void;
+}
+
+function NoticeToastItem({ notice, durationMs, onDismiss }: NoticeToastItemProps) {
+  const duration =
+    typeof durationMs === "number" && Number.isFinite(durationMs)
+      ? Math.max(0, durationMs)
+      : NOTICE_TOAST_DURATION_MS;
+  const { paused, pauseProps } = useToastAutoDismiss(duration, onDismiss);
+
+  return (
+    <div
+      className="workspace-notice"
+      data-paused={paused}
+      style={{ "--toast-duration": `${duration}ms` } as CSSProperties}
+      role="alert"
+      {...pauseProps}
+    >
+      <span>{notice}</span>
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="ghost"
+        aria-label="Dismiss notification"
+        onClick={onDismiss}
+      >
+        <X />
+      </Button>
+      <span className="query-toast-timer" aria-hidden="true">
+        <span key={duration} className="query-toast-progress" />
+      </span>
     </div>
   );
 }
@@ -200,6 +381,8 @@ export interface QueryNotificationStackProps {
   notifications: QueryCompletion[];
   activeTabId?: string | null;
   notice?: string;
+  noticeKey?: string | number;
+  durationMs?: number;
   onDismissNotice: () => void;
   onDismissNotification: (id: string) => void;
   onViewTab: (tabId: string) => void;
@@ -209,6 +392,8 @@ export function QueryNotificationStack({
   notifications,
   activeTabId,
   notice,
+  noticeKey,
+  durationMs,
   onDismissNotice,
   onDismissNotification,
   onViewTab,
@@ -218,23 +403,18 @@ export function QueryNotificationStack({
   return (
     <div className="notification-stack" aria-label="Notifications">
       {notice && (
-        <div className="workspace-notice" role="alert">
-          <span>{notice}</span>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label="Dismiss notification"
-            onClick={onDismissNotice}
-          >
-            <X />
-          </Button>
-        </div>
+        <NoticeToastItem
+          key={noticeKey ?? notice}
+          notice={notice}
+          durationMs={durationMs}
+          onDismiss={onDismissNotice}
+        />
       )}
       {notifications.map((notification) => (
         <QueryToastItem
           key={notification.id}
           notification={notification}
+          durationMs={durationMs}
           isCurrentTab={activeTabId === notification.tabId}
           onDismiss={onDismissNotification}
           onViewTab={onViewTab}

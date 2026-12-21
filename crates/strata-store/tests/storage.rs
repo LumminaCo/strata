@@ -334,3 +334,38 @@ fn session_modes_are_per_profile_and_old_configs_stay_independent() {
     assert_eq!(profiles[1].options.session_mode, SessionMode::Pool);
     assert_eq!(profiles[1].options.pool_size, Some(3));
 }
+
+#[test]
+fn notification_toast_duration_defaults_to_3s_and_validates_bounds() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = ConfigStore::new(tmp.path().join("config.toml"));
+    let mut settings = store.load().expect("default config").settings;
+    assert_eq!(settings.notify_toast_duration_s, 3);
+
+    settings.notify_toast_duration_s = 7;
+    store.save_settings(&settings).expect("save valid duration");
+    assert_eq!(
+        store
+            .load()
+            .expect("reload")
+            .settings
+            .notify_toast_duration_s,
+        7
+    );
+
+    for invalid in [0, 61] {
+        settings.notify_toast_duration_s = invalid;
+        assert!(matches!(
+            store.save_settings(&settings),
+            Err(CoreError::Config { .. })
+        ));
+    }
+    assert_eq!(
+        store
+            .load()
+            .expect("unchanged after invalid save")
+            .settings
+            .notify_toast_duration_s,
+        7
+    );
+}

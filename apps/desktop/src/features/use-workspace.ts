@@ -304,7 +304,11 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [historyRevision, setHistoryRevision] = useState(0);
   const [settings, setSettings] = useState<Settings>();
-  const [notice, setNotice] = useState("");
+  const [noticeState, setNoticeState] = useState({ id: 0, text: "" });
+  const notice = noticeState.text;
+  const setNotice = useCallback((text: string) => {
+    setNoticeState((current) => ({ id: text ? current.id + 1 : current.id, text }));
+  }, []);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const jobs = useRef(new Map<string, Job>());
   const stopping = useRef(new Set<string>());
@@ -1413,6 +1417,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
     profile,
     active,
     notice,
+    noticeKey: noticeState.id,
     modal,
     setModal,
     setNotice,

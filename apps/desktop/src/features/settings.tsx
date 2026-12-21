@@ -45,6 +45,7 @@ export const defaultSettings: Settings = {
   confirm_production: true,
   notify_on_query_complete: true,
   notify_sound: true,
+  notify_toast_duration_s: 3,
   statement_timeout_ms: 0,
   query_cache_enabled: true,
   query_cache_ttl_s: 120,
@@ -60,6 +61,7 @@ type NumericSettingKey =
   | "fetch_size"
   | "row_cap"
   | "editor_font_size"
+  | "notify_toast_duration_s"
   | "statement_timeout_ms"
   | "query_cache_ttl_s"
   | "query_cache_max_mb"
@@ -126,6 +128,28 @@ const settingDefinitions: SettingMeta[] = [
       "Show a notification toast in the bottom-right corner when a query finishes running.",
     keywords: ["notification", "toast", "alert", "query", "finish", "complete", "done"],
     kind: "switch",
+  },
+  {
+    key: "notify_toast_duration_s",
+    section: "general",
+    group: "Notifications",
+    label: "Notification toast duration",
+    description:
+      "How long notification toasts stay visible before dismissing automatically. Hovering pauses the timer.",
+    keywords: [
+      "notification",
+      "toast",
+      "duration",
+      "timeout",
+      "seconds",
+      "auto",
+      "dismiss",
+      "hover",
+    ],
+    kind: "number",
+    min: 1,
+    max: 60,
+    unit: "s",
   },
   {
     key: "notify_sound",

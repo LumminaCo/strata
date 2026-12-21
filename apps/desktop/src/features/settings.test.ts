@@ -15,14 +15,19 @@ import {
 
 describe("settings helpers", () => {
   it("recognizes default settings and detects changes", () => {
+    expect(defaultSettings.notify_toast_duration_s).toBe(3);
     expect(isDefaultSettings({ ...defaultSettings })).toBe(true);
     expect(isDefaultSettings({ ...defaultSettings, theme: "dark" })).toBe(false);
     expect(isDefaultSettings({ ...defaultSettings, editor_font_size: 16 })).toBe(false);
+    expect(isDefaultSettings({ ...defaultSettings, notify_toast_duration_s: 5 })).toBe(false);
   });
 
   it("validates integer ranges for numeric settings", () => {
     expect(parseSettingNumber("500", 1, 200_000)).toEqual({ value: 500 });
     expect(parseSettingNumber("0", 0, 4_294_967_295)).toEqual({ value: 0 });
+    expect(parseSettingNumber("3", 1, 60)).toEqual({ value: 3 });
+    expect("error" in parseSettingNumber("0", 1, 60)).toBe(true);
+    expect("error" in parseSettingNumber("61", 1, 60)).toBe(true);
     expect("error" in parseSettingNumber("", 10, 32)).toBe(true);
     expect("error" in parseSettingNumber("9", 10, 32)).toBe(true);
     expect("error" in parseSettingNumber("33", 10, 32)).toBe(true);

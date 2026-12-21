@@ -217,6 +217,19 @@ describe("summarizeSelection", () => {
     });
   });
 
+  test("stays exact when a sum of safe integers leaves the safe range", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const summary = summarizeSelection({
+      selection: rangeSelection(0, 0, 1, 4),
+      rows: [[max], [max], ["0.5"], [-1]],
+      columns: [column("n", "decimal")],
+    });
+
+    expect(summary?.sum.raw).toBe("18014398509481981.5");
+    expect(summary?.min.raw).toBe("-1");
+    expect(summary?.max.raw).toBe("9007199254740991");
+  });
+
   test("handles repeating averages and scientific float fallback", () => {
     const repeating = summarizeSelection({
       selection: rangeSelection(0, 0, 1, 3),

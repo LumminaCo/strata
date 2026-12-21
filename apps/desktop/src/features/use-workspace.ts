@@ -57,6 +57,12 @@ interface Query {
   resultTitle?: string;
 }
 
+// The core gives an unresponsive database three seconds before it drops the connection.
+const SESSION_CLOSE_TIMEOUT_MS = 4_000;
+const FRAME_MS = 16;
+
+type ActivityChange = (value: Activity) => Activity;
+
 type Modal =
   | {
       kind: "password";
@@ -185,6 +191,33 @@ export function finishQueryActivity(
   };
 }
 
+export function addMessage(level: string, text: string, show = false): ActivityChange {
+  return (current) => ({
+    ...current,
+    selected: show ? "messages" : current.selected,
+    messages: [...current.messages, { level, text }],
+  });
+}
+
+export function applyActivityChanges(
+  activities: Record<string, Activity>,
+  changes: readonly { id: string; change: ActivityChange }[],
+): Record<string, Activity> {
+  const next = { ...activities };
+  for (const { id, change } of changes) next[id] = change(next[id] ?? idle);
+  return next;
+}
+
+/** Resolves when every task settles, or after the timeout if some never do. */
+export async function settleWithin(tasks: readonly Promise<unknown>[], timeoutMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  await Promise.race([Promise.allSettled(tasks), timeout]);
+  clearTimeout(timer);
+}
+
 export function removeResultTabs(current: Activity, resultIds: string[]): Activity {
   const targets = new Set(resultIds);
   if (current.fetching) targets.delete(current.fetching);
@@ -248,6 +281,8 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
   const saves = useRef<Promise<unknown>>(Promise.resolve());
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const tabsRef = useRef<SavedTab[]>([]);
+  const queuedChanges = useRef<{ id: string; change: ActivityChange }[]>([]);
+  const queueTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const onQueryCompleteRef = useRef(options?.onQueryComplete);
   onQueryCompleteRef.current = options?.onQueryComplete;
   const onWorkspaceLoadRef = useRef(options?.onWorkspaceLoad);
@@ -394,6 +429,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
       closeSession(id);
       jobs.current.delete(id);
     }
+    flushQueuedChanges();
     setActivities((current) => {
       let changed = false;
       const next = { ...current };
@@ -558,8 +594,24 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
     );
   }
 
-  function update(id: string, change: (value: Activity) => Activity) {
-    setActivities((current) => ({ ...current, [id]: change(current[id] ?? idle) }));
+  function update(id: string, change: ActivityChange) {
+    flushQueuedChanges();
+    setActivities((current) => applyActivityChanges(current, [{ id, change }]));
+  }
+
+  // A script can emit thousands of events per second. Render them once per frame.
+  function queueUpdate(id: string, change: ActivityChange) {
+    queuedChanges.current.push({ id, change });
+    queueTimer.current ??= setTimeout(flushQueuedChanges, FRAME_MS);
+  }
+
+  function flushQueuedChanges() {
+    clearTimeout(queueTimer.current);
+    queueTimer.current = undefined;
+    const changes = queuedChanges.current;
+    if (changes.length === 0) return;
+    queuedChanges.current = [];
+    setActivities((current) => applyActivityChanges(current, changes));
   }
 
   function setPanel(id: string, selected: string | null) {
@@ -643,7 +695,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
         spans.set(event.index, event.span);
         break;
       case "resultStart":
-        update(id, (current) =>
+        queueUpdate(id, (current) =>
           applyResultStart(current, event, query.resultTitle, {
             text: query.text,
             target: query.target,
@@ -652,7 +704,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
         );
         break;
       case "rows":
-        update(id, (current) =>
+        queueUpdate(id, (current) =>
           withResult(current, event.cursorId, (result) => ({
             ...result,
             rows: [...result.rows, ...event.rows],
@@ -661,7 +713,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
         break;
       case "resultPaused":
       case "resultEnd":
-        update(id, (current) =>
+        queueUpdate(id, (current) =>
           withResult(current, event.cursorId, (result) => ({
             ...result,
             more: event.type === "resultPaused",
@@ -670,20 +722,22 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
         );
         break;
       case "affected":
-        appendMessage(
+        queueUpdate(
           id,
-          "info",
-          `Statement ${event.statementIndex + 1} · ${event.rows.toLocaleString()} rows affected`,
+          addMessage(
+            "info",
+            `Statement ${event.statementIndex + 1} · ${event.rows.toLocaleString()} rows affected`,
+          ),
         );
         break;
       case "message":
-        appendMessage(id, event.level, event.text);
+        queueUpdate(id, addMessage(event.level, event.text));
         break;
       case "error": {
         const span = spans.get(event.statementIndex);
         const error = event.error;
         if (error.kind === "bridge") closeSession(id);
-        update(id, (current) => ({
+        queueUpdate(id, (current) => ({
           ...current,
           selected: error.kind === "cancelled" ? current.selected : "messages",
           messages: [
@@ -696,22 +750,18 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
         break;
       }
       case "transactionState":
-        update(id, (current) => ({
+        queueUpdate(id, (current) => ({
           ...current,
           transaction: { manual: event.manual, open: event.open },
         }));
         break;
-      case "sessionContext":
-        update(id, (current) => {
-          if (!current.session) return current;
-          const session = {
-            ...current.session,
-            database: event.database,
-            schema: event.schema,
-          };
-          sessions.current.set(id, session);
-          return { ...current, session };
-        });
+      case "sessionContext": {
+        const context = { database: event.database, schema: event.schema };
+        const session = sessions.current.get(id);
+        if (session) sessions.current.set(id, { ...session, ...context });
+        queueUpdate(id, (current) =>
+          current.session ? { ...current, session: { ...current.session, ...context } } : current,
+        );
         if (kind !== "sqlserver") {
           setWorkspace(
             (current) =>
@@ -724,12 +774,13 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
           );
         }
         break;
+      }
       case "catalogChanged":
         setCatalogRevision((value) => value + 1);
         break;
       case "done":
         if (!event.fromCache) setHistoryRevision((value) => value + 1);
-        update(id, (current) =>
+        queueUpdate(id, (current) =>
           finishQueryActivity(current, event, {
             keepResults: query.keepResults,
             resultSets: outcome.resultSets,
@@ -740,11 +791,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
   }
 
   function appendMessage(id: string, level: string, text: string, show = false) {
-    update(id, (current) => ({
-      ...current,
-      selected: show ? "messages" : current.selected,
-      messages: [...current.messages, { level, text }],
-    }));
+    update(id, addMessage(level, text, show));
   }
 
   async function persistPromptPassword(connection: Connection, password: string) {
@@ -1151,11 +1198,14 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
   }
 
   async function closeWorkspace() {
-    const open = Array.from(sessions.current.values(), ({ id }) =>
-      dispatch("close_session", { sessionId: id }),
-    );
-    await Promise.all(open);
     await saveWorkspace();
+    // A lost connection cannot confirm that it closed. Exiting drops it anyway.
+    await settleWithin(
+      Array.from(sessions.current.values(), ({ id }) =>
+        dispatch("close_session", { sessionId: id }),
+      ),
+      SESSION_CLOSE_TIMEOUT_MS,
+    );
   }
 
   async function toggleDbmsOutput() {

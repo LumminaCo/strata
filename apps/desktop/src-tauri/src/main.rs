@@ -1,19 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod benchmark;
+mod frontend;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
 mod sql_file;
 mod updater;
 
 use benchmark::{Benchmark, benchmark_sample};
+use frontend::{Frontend, acknowledge_close};
 use serde_json::Value;
 use sql_file::{open_sql_file, save_sql_file};
 use strata_app::{AppService, Command, ErrorDto, Health, RunEvent, RunRequest};
 #[cfg(target_os = "linux")]
 use tauri::Manager;
 use tauri::{State, ipc::Channel};
-use tokio_util::sync::CancellationToken;
 use updater::{AppActivity, PendingUpdate, check_update, install_update};
 
 #[cfg(any(target_os = "linux", test))]
@@ -57,10 +58,11 @@ fn health(app: State<'_, AppService>) -> Health {
 async fn dispatch(
     app: State<'_, AppService>,
     activity: State<'_, AppActivity>,
+    frontend: State<'_, Frontend>,
     request: Command,
 ) -> Result<Value, ErrorDto> {
     let _operation = activity.begin_operation()?;
-    app.dispatch(request, CancellationToken::new()).await
+    app.dispatch(request, frontend.lifetime()).await
 }
 
 #[tauri::command]
@@ -122,13 +124,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_dialog::init())
         .setup(|_app| {
             #[cfg(target_os = "linux")]
-            apply_wayland_activation_token(_app);
+            {
+                apply_wayland_activation_token(_app);
+                if let Some(window) = _app.get_webview_window("main") {
+                    frontend::watch_web_process(&window)?;
+                }
+            }
             Ok(())
         })
+        .on_page_load(|webview, payload| frontend::on_page_load(webview, payload.event()))
+        .on_window_event(frontend::on_window_event)
         .manage(benchmark)
         .manage(AppService::open(true)?)
         .manage(AppActivity::default())
         .manage(PendingUpdate::default())
+        .manage(Frontend::default())
         .invoke_handler(tauri::generate_handler![
             health,
             dispatch,
@@ -137,6 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             save_sql_file,
             check_update,
             install_update,
+            acknowledge_close,
             benchmark_sample
         ])
         .run(context)?;

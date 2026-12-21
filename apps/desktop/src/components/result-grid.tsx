@@ -26,6 +26,7 @@ import type { Cell, ColumnMeta, RunMode, Target } from "@/ipc/bindings/protocol"
 import { gridTheme } from "@/theme/glide";
 
 import { fkCellRenderer, isPointInFkButton } from "./fk-cell-renderer";
+import { MAX_RICH_COPY_CELLS, selectedCells, toTsv } from "./grid-copy";
 import { summarizeSelection, type NumericAggregateSummary } from "./numeric-aggregate";
 
 export interface ResultCacheInfo {
@@ -228,18 +229,37 @@ export function ResultGrid({
     if (visible.current) nearBottom(visible.current);
   }, [nearBottom]);
 
+  const largeSelectionText = useRef<() => string | null>(() => null);
+  largeSelectionText.current = () => {
+    const cells = selectedCells(selection, rows, columns.length);
+    if (!cells || cells.rows.length * cells.columns.length <= MAX_RICH_COPY_CELLS) return null;
+    return toTsv(cells, (row, column) => result.rows[rowIndices?.[row] ?? row]?.[column] ?? null);
+  };
+  useEffect(() => {
+    // Capture on window: the grid library listens there, after this handler.
+    const onCopy = (event: ClipboardEvent) => {
+      const focused = document.activeElement;
+      if (!containerRef.current?.contains(focused) || !focused?.closest(".dvn-scroller, canvas"))
+        return;
+      const text = largeSelectionText.current();
+      if (text === null) return;
+      event.clipboardData?.setData("text/plain", text);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("copy", onCopy, true);
+    window.addEventListener("cut", onCopy, true);
+    return () => {
+      window.removeEventListener("copy", onCopy, true);
+      window.removeEventListener("cut", onCopy, true);
+    };
+  }, []);
+
   async function copy(format: string) {
-    const range = selection?.current?.range;
-    const positions = range
-      ? Array.from({ length: range.height }, (_, index) => range.y + index)
-      : selection?.rows.length
-        ? selection.rows.toArray()
-        : Array.from({ length: rows }, (_, index) => index);
-    const fields = range
-      ? Array.from({ length: range.width }, (_, index) => range.x + index)
-      : selection?.columns.length
-        ? selection.columns.toArray()
-        : columns.map((_, index) => index);
+    const { rows: positions, columns: fields } = selectedCells(selection, rows, columns.length) ?? {
+      rows: Array.from({ length: rows }, (_, index) => index),
+      columns: columns.map((_, index) => index),
+    };
     const names = fields.map((column) => result.columns[column]?.name ?? "");
     try {
       setCopyError("");
@@ -315,6 +335,8 @@ export function ResultGrid({
         customRenderers={customRenderers}
         getCellsForSelection={true}
         rangeSelect="multi-rect"
+        // Results have no merged cells. The default would read every selected row to look for them.
+        spanRangeBehavior="allowPartial"
         gridSelection={selection}
         onGridSelectionChange={setSelection}
         theme={theme}

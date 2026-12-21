@@ -9,7 +9,9 @@
 5. Run `SELECT i FROM generate_series(1, 100000) AS i;`. Use **Fetch more** or scroll near the end of the first page, then use **Fetch all** and scroll to the last row.
 6. Create a second tab on the same profile, enter SQL, and leave it active for at least two seconds. Restart the app or reload the browser page and check both tabs and the active editor text.
 7. Use Tab to focus the theme control and Space to switch themes. Verify the connection dialog, SQL syntax, grid, and status bar in light and dark.
-8. Run `./x check` and `./x test-int`. Use `COMPOSE_PROFILES=legacy ./x test-int` to include Oracle XE 11g.
+8. Run `SELECT i, i * 2 AS a, i * 3 AS b FROM generate_series(1, 200000) AS i;`, use **Fetch all**, select every cell with Ctrl+A, and copy. Verify that the window keeps responding and that all rows paste as text.
+9. In the native Linux window, run `pkill -9 -f WebKitWebProcess`, which also affects other WebKitGTK apps. Verify that the interface restarts with its SQL tabs and that the window's close button works.
+10. Run `./x check` and `./x test-int`. Use `COMPOSE_PROFILES=legacy ./x test-int` to include Oracle XE 11g.
 
 Use Ctrl+Enter to run a statement, Ctrl+Shift+Enter to run a statement in a new result tab, Alt+X for a script, and Ctrl+. to stop. On macOS, Cmd works in place of Ctrl. In browser mode, use Alt+T for a new tab, Alt+W to close it, and Alt+] or Alt+[ to switch tabs.
 

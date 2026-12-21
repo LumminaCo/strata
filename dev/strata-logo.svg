@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254">
   <!-- Lummina: Noche plate; Oro, Terracota and Crema layers. -->
-  <rect width="1254" height="1254" fill="#1C1712" />
+  <rect width="1254" height="1254" rx="282" fill="#1C1712" />
   <g transform="translate(627 627) scale(1.08) translate(-627 -666)">
     <ellipse cx="627" cy="452" rx="450" ry="204" fill="#E8A832" />
     <g fill="#1C1712">

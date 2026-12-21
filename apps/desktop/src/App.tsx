@@ -68,6 +68,7 @@ import { QueryElapsedTime } from "@/features/query-elapsed-time";
 import {
   QueryNotificationStack,
   appendQueryToast,
+  resolveToastDurationMs,
   type QueryCompletion,
 } from "@/features/query-notifications";
 import { playQuerySound, primeQuerySound } from "@/features/query-sound";
@@ -1943,7 +1944,9 @@ export function App() {
       <QueryNotificationStack
         notifications={queryToasts}
         activeTabId={schemaActive ? null : tab?.id}
-        notice={data.notice}
+        notice={data.workspace ? data.notice : ""}
+        noticeKey={data.noticeKey}
+        durationMs={resolveToastDurationMs(data.settings?.notify_toast_duration_s)}
         onDismissNotice={() => data.setNotice("")}
         onDismissNotification={(id) =>
           setQueryToasts((current) => current.filter((item) => item.id !== id))

@@ -23,6 +23,7 @@ export const shortcuts = {
   activity: "Ctrl+Alt+B",
   explorer: "Ctrl+B",
   results: "Ctrl+J",
+  settings: "Ctrl+,",
   navigate: "F4",
   explain: "Ctrl+Shift+E",
   format: "Ctrl+Shift+F",
@@ -66,6 +67,7 @@ export function workspaceKeydown(event: KeyboardEvent, actions: Actions, browser
     if (!event.shiftKey && isKeyB) action = "explorer";
     // Ctrl+Shift+J stays reserved for devtools (see isBrowserShortcut).
     if (!event.shiftKey && key === "j") action = "results";
+    if (!event.shiftKey && key === ",") action = "settings";
     if (key === "tab") action = event.shiftKey ? "previousTab" : "nextTab";
   }
   if (event.altKey && !event.ctrlKey && !event.metaKey) {

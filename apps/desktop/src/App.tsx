@@ -1141,6 +1141,7 @@ export function App() {
       id: "settings",
       label: "Settings",
       icon: Settings2,
+      shortcut: shortcuts.settings,
       keywords: "preferences keybindings",
       disabled: !data.settings,
       run: () => setSettingsOpen(true),
@@ -1198,6 +1199,9 @@ export function App() {
             activity: toggleActivitySidebar,
             explorer: toggleExplorer,
             results: toggleResults,
+            settings: () => {
+              if (data.settings) setSettingsOpen(true);
+            },
             navigate: () => {
               const target = editor.current?.target();
               if (target)
@@ -1372,7 +1376,7 @@ export function App() {
           <Button
             variant="ghost"
             size="icon-sm"
-            title="Settings"
+            title={`Settings (${shortcuts.settings})`}
             aria-label="Settings"
             disabled={!data.settings}
             onClick={() => setSettingsOpen(true)}

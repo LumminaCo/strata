@@ -87,25 +87,21 @@ test("hides statement highlight while text is selected and restores it on cursor
   expect(state.field(statementMarks).decorations.size).toBe(0);
 });
 
-test("styles autocomplete tooltips with theme tokens so light and dark modes stay legible", () => {
+test("styles autocomplete tooltips with theme tokens so light and dark modes stay legible when portaled", () => {
   const state = EditorState.create({
     extensions: [editorTheme, autocompletion(), EditorView.darkTheme.of(true)],
   });
-  const css = state
-    .facet(EditorView.styleModule)
-    .map((module) => module.getRules())
-    .join("\n");
+  const themeRules = state.facet(EditorView.styleModule)[0]?.getRules() ?? "";
 
-  expect(css).toContain(
-    ".cm-editor .cm-tooltip {background-color: var(--float); color: var(--popover-foreground);",
+  expect(themeRules).not.toContain(".cm-editor .cm-tooltip");
+  expect(themeRules).toContain(
+    ".cm-tooltip {z-index: 40; background-color: var(--float); color: var(--popover-foreground);",
   );
-  expect(css).toContain(
-    ".cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {background: var(--accent); color: var(--accent-foreground);}",
+  expect(themeRules).toContain(
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {background: var(--accent); color: var(--accent-foreground);}",
   );
-  expect(css).toContain(
-    ".cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {padding: 4px 10px; color: var(--popover-foreground);",
+  expect(themeRules).toContain(
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > li {padding: 4px 10px; color: var(--popover-foreground);",
   );
-  expect(css).toContain(
-    ".cm-editor .cm-tooltip.cm-completionInfo {background-color: var(--float);",
-  );
+  expect(themeRules).toContain(".cm-tooltip.cm-completionInfo {background-color: var(--float);");
 });

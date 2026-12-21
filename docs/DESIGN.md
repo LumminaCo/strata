@@ -1,6 +1,6 @@
 # Strata design system
 
-Strata uses the Lummina design system: ink on warm paper, square corners, ruled lines instead of boxes, and Bitter titles. The [logo](../dev/strata-logo.svg) keeps its three-layer stack and table grid in the same palette. The app icons are rendered from that file.
+Strata uses the Lummina design system: ink on warm paper, square corners, ruled lines instead of boxes, and Bitter titles. The [logo](../dev/strata-logo.svg) keeps its three-layer stack and table grid in the same palette. The app icons are rendered from that file; its plate has rounded corners because desktops show icons as is.
 
 [Tokens](../apps/desktop/src/styles/tokens.css) supply the light and dark values for the workspace, CodeMirror, and Glide. [Tailwind aliases](../apps/desktop/src/styles/globals.css) connect them to the locally owned shadcn components. The styles are split by area: `workspace.css`, `results.css`, `panels.css`, and `dialogs.css`.
 

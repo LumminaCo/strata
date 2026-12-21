@@ -354,6 +354,7 @@ pub trait DbConnection: Send {
         ))
     }
     async fn ping(&mut self) -> Result<()>;
+    async fn close(&mut self) {}
     fn is_closed(&self) -> bool;
 }
 
@@ -541,4 +542,5 @@ pub trait Introspector: Send + Sync {
     }
     async fn ddl(&self, object: &Object) -> Result<String>;
     async fn resolve(&self, identifier: &str) -> Result<Option<Object>>;
+    async fn close(&self) {}
 }

@@ -83,6 +83,22 @@ impl AppService {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_drivers(
+        paths: Paths,
+        keychain: bool,
+        drivers: Vec<Arc<dyn strata_core::Driver>>,
+    ) -> Result<Self> {
+        Ok(Self {
+            engine: Engine::open_with_drivers(paths, drivers)?,
+            sessions: RwLock::default(),
+            profile_edit: Mutex::default(),
+            metadata: Metadata::default(),
+            query_cache: QueryCache::default(),
+            keychain,
+        })
+    }
+
     pub fn health(&self) -> Health {
         Health {
             version: env!("CARGO_PKG_VERSION"),
@@ -479,10 +495,31 @@ impl AppService {
                 if let Some(database) = scope.database {
                     profile.database = database;
                 }
-                json(
-                    self.open_session(profile, None, scope.password, lifetime)
-                        .await?,
-                )
+                let result = self
+                    .open_session(
+                        profile.clone(),
+                        None,
+                        scope.password.clone(),
+                        lifetime.clone(),
+                    )
+                    .await;
+                let info = match result {
+                    Ok(info) => info,
+                    Err(error)
+                        if is_session_limit_error(&error)
+                            && profile.options.session_mode
+                                == strata_core::SessionMode::Independent
+                            && self
+                                .metadata
+                                .release_idle_catalog(scope.connection_id)
+                                .await =>
+                    {
+                        self.open_session(profile, None, scope.password, lifetime)
+                            .await?
+                    }
+                    Err(error) => return Err(error),
+                };
+                json(info)
             }
             Command::SettingsGet => json(self.engine.config().settings),
             Command::SettingsSave { settings } => {
@@ -1091,6 +1128,14 @@ fn descriptor_component(value: &str, key: &str) -> Option<String> {
     Some(value[start..end].trim().into())
 }
 
+fn is_session_limit_error(error: &CoreError) -> bool {
+    match error {
+        CoreError::Connect { message } => message.contains("ORA-02391"),
+        CoreError::Db { code, .. } => code == "ORA-02391",
+        _ => false,
+    }
+}
+
 fn elapsed_ms(started: Instant) -> u32 {
     started.elapsed().as_millis().try_into().unwrap_or(u32::MAX)
 }
@@ -1192,5 +1237,279 @@ secret = "keychain"
             .await
             .expect("switch to prompt without touching OS keychain");
         assert_eq!(saved["secret"], "prompt");
+    }
+
+    #[tokio::test]
+    async fn open_inspection_session_releases_idle_catalog_on_oracle_session_limit() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use strata_core::{
+            CancelHandle, DbConnection, Driver, ExecStream, Introspector, Object, ObjectKind,
+            ServerInfo, TableDetail, async_trait,
+        };
+
+        struct SingleSessionOracle {
+            active: Arc<AtomicUsize>,
+        }
+
+        struct FakeOracleConn {
+            active: Arc<AtomicUsize>,
+            closed: AtomicBool,
+        }
+
+        impl FakeOracleConn {
+            fn close_slot(&self) {
+                if !self.closed.swap(true, Ordering::AcqRel) {
+                    self.active.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+        }
+
+        impl Drop for FakeOracleConn {
+            fn drop(&mut self) {
+                self.close_slot();
+            }
+        }
+
+        #[async_trait]
+        impl DbConnection for FakeOracleConn {
+            async fn execute(
+                &mut self,
+                _sql: &str,
+                _cancel: CancellationToken,
+            ) -> Result<ExecStream> {
+                Err(CoreError::config("unused"))
+            }
+            fn cancel_handle(&self) -> CancelHandle {
+                Arc::new(|| Box::pin(async { Ok(()) }))
+            }
+            async fn set_read_only(&mut self, _on: bool) -> Result<()> {
+                Ok(())
+            }
+            async fn set_statement_timeout(&mut self, _milliseconds: u32) -> Result<()> {
+                Ok(())
+            }
+            async fn begin(&mut self) -> Result<()> {
+                Ok(())
+            }
+            async fn commit(&mut self) -> Result<()> {
+                Ok(())
+            }
+            async fn rollback(&mut self) -> Result<()> {
+                Ok(())
+            }
+            async fn server_info(&mut self) -> Result<ServerInfo> {
+                Ok(ServerInfo {
+                    version: "Oracle 19c".into(),
+                    database: "ORCL".into(),
+                    schema: Some("HR".into()),
+                    user: "HR".into(),
+                })
+            }
+            async fn ping(&mut self) -> Result<()> {
+                Ok(())
+            }
+            async fn close(&mut self) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                self.close_slot();
+            }
+            fn is_closed(&self) -> bool {
+                self.closed.load(Ordering::Acquire)
+            }
+        }
+
+        struct FakeOracleCatalog {
+            active: Arc<AtomicUsize>,
+            closed: AtomicBool,
+        }
+
+        impl FakeOracleCatalog {
+            fn close_slot(&self) {
+                if !self.closed.swap(true, Ordering::AcqRel) {
+                    self.active.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+        }
+
+        impl Drop for FakeOracleCatalog {
+            fn drop(&mut self) {
+                self.close_slot();
+            }
+        }
+
+        #[async_trait]
+        impl Introspector for FakeOracleCatalog {
+            async fn databases(&self) -> Result<Vec<String>> {
+                Ok(vec!["ORCL".into()])
+            }
+            async fn schemas(&self, _include_system: bool) -> Result<Vec<String>> {
+                Ok(vec!["HR".into()])
+            }
+            async fn objects(&self, _schema: &str, _kinds: &[ObjectKind]) -> Result<Vec<Object>> {
+                Ok(Vec::new())
+            }
+            async fn table_detail(&self, _object: &Object) -> Result<TableDetail> {
+                Err(CoreError::config("unused"))
+            }
+            async fn ddl(&self, _object: &Object) -> Result<String> {
+                Err(CoreError::config("unused"))
+            }
+            async fn resolve(&self, _identifier: &str) -> Result<Option<Object>> {
+                Ok(None)
+            }
+            async fn close(&self) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                self.close_slot();
+            }
+        }
+
+        impl SingleSessionOracle {
+            fn acquire(&self) -> Result<()> {
+                self.active
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    .map(|_| ())
+                    .map_err(|_| CoreError::Connect {
+                        message: "ORA-02391: exceeded simultaneous SESSIONS_PER_USER limit. Switch this connection to Shared session or Connection pool in connection settings to reuse sessions".into(),
+                    })
+            }
+        }
+
+        #[async_trait]
+        impl Driver for SingleSessionOracle {
+            fn kind(&self) -> DbKind {
+                DbKind::Oracle
+            }
+            async fn connect(
+                &self,
+                _profile: &Profile,
+                _secret: &Secret,
+            ) -> Result<Box<dyn DbConnection>> {
+                self.acquire()?;
+                Ok(Box::new(FakeOracleConn {
+                    active: self.active.clone(),
+                    closed: AtomicBool::new(false),
+                }))
+            }
+            async fn introspector(
+                &self,
+                _profile: &Profile,
+                _secret: &Secret,
+            ) -> Result<Box<dyn Introspector>> {
+                self.acquire()?;
+                Ok(Box::new(FakeOracleCatalog {
+                    active: self.active.clone(),
+                    closed: AtomicBool::new(false),
+                }))
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = Paths::under(dir.path().into());
+        let id = Uuid::now_v7();
+        std::fs::write(
+            &paths.config,
+            format!(
+                r#"
+version = 1
+
+[[connection]]
+id = "{id}"
+name = "Oracle Prod"
+kind = "oracle"
+host = "db.internal"
+port = 1521
+database = "ORCL"
+user = "hr"
+secret = "prompt"
+read_only = true
+"#
+            ),
+        )
+        .expect("write config");
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let app = AppService::with_drivers(
+            paths,
+            false,
+            vec![Arc::new(SingleSessionOracle {
+                active: active.clone(),
+            })],
+        )
+        .expect("open app");
+
+        let scope = CatalogScope {
+            connection_id: id,
+            database: Some("ORCL".into()),
+            password: Some("secret".into()),
+        };
+
+        // 1. Catalog browsing opens and caches the single Oracle session.
+        let schemas = app
+            .dispatch(
+                Command::ListSchemas {
+                    scope: scope.clone(),
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("list schemas");
+        assert_eq!(schemas, serde_json::json!(["HR"]));
+        assert_eq!(active.load(Ordering::Acquire), 1);
+
+        // 2. Opening the Data tab inspection session hits ORA-02391, releases the idle
+        //    catalog session synchronously, and succeeds on retry.
+        let inspection = app
+            .dispatch(
+                Command::OpenInspectionSession {
+                    scope: scope.clone(),
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("open inspection session after releasing idle catalog");
+        let session_id: Uuid =
+            serde_json::from_value(inspection["id"].clone()).expect("session id");
+        assert_eq!(active.load(Ordering::Acquire), 1);
+
+        // 3. While the inspection session is still open, another session surfaces ORA-02391.
+        let error = app
+            .dispatch(
+                Command::OpenInspectionSession {
+                    scope: scope.clone(),
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("second concurrent session must fail with ORA-02391");
+        assert_eq!(error.kind, "connect");
+        assert!(error.message.contains("ORA-02391"));
+
+        // 4. Closing the session awaits DbConnection::close() before returning, so the slot
+        //    is immediately free for the next session.
+        app.dispatch(
+            Command::CloseSession { session_id },
+            CancellationToken::new(),
+        )
+        .await
+        .expect("close session");
+        assert_eq!(active.load(Ordering::Acquire), 0);
+
+        let reopened = app
+            .dispatch(
+                Command::OpenInspectionSession { scope },
+                CancellationToken::new(),
+            )
+            .await
+            .expect("reopen immediately after awaited close");
+        let reopened_id: Uuid =
+            serde_json::from_value(reopened["id"].clone()).expect("reopened id");
+        app.dispatch(
+            Command::CloseSession {
+                session_id: reopened_id,
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .expect("close reopened session");
+        assert_eq!(active.load(Ordering::Acquire), 0);
     }
 }

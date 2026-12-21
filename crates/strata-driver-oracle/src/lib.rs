@@ -3,7 +3,10 @@
 mod bridge;
 mod catalog;
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -39,6 +42,7 @@ impl Driver for Oracle {
         Ok(Box::new(catalog::Catalog {
             session: tokio::sync::Mutex::new(self.session(profile, secret).await?),
             service: profile.database.clone(),
+            owns_session: true,
         }))
     }
 }
@@ -61,6 +65,7 @@ impl Oracle {
             bridge,
             id: result.conn_id,
             timeout: 0,
+            closed: AtomicBool::new(false),
         })
     }
 }
@@ -69,6 +74,7 @@ pub(crate) struct Session {
     bridge: Arc<Bridge>,
     id: u64,
     timeout: u32,
+    closed: AtomicBool,
 }
 
 #[derive(Deserialize)]
@@ -136,10 +142,24 @@ impl Session {
             }
         }
     }
+    pub(crate) async fn close_session(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            self.bridge
+                .rpc::<Value>("close", json!({"conn_id": self.id})),
+        )
+        .await;
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let bridge = self.bridge.clone();
         let id = self.id;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -156,6 +176,7 @@ impl DbConnection for Session {
         Ok(Box::new(catalog::Catalog {
             session: tokio::sync::Mutex::new(&*self),
             service: database.to_owned(),
+            owns_session: false,
         }))
     }
 
@@ -254,6 +275,9 @@ impl DbConnection for Session {
     }
     async fn ping(&mut self) -> Result<()> {
         self.command("ping").await
+    }
+    async fn close(&mut self) {
+        self.close_session().await;
     }
 
     async fn server_info(&mut self) -> Result<ServerInfo> {

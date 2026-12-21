@@ -50,6 +50,16 @@ export function resolveInspectionSection(subject: Inspection): InspectionSection
   return subject.section ?? (subject.column ? "Structure" : "Data");
 }
 
+export function shouldDeferObjectDetails(subject: Inspection, section: InspectionSection): boolean {
+  // Oracle exposes no table size estimate in the header, so avoid holding an
+  // extra metadata session or queuing 7 catalog queries while loading Data.
+  return (
+    section === "Data" &&
+    isRelationObject(subject.object.kind) &&
+    subject.connection.kind === "oracle"
+  );
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
   const units = ["kB", "MB", "GB", "TB"];
@@ -104,6 +114,7 @@ export function TableInspector({
   const appliedRequest = useRef(subject.requestId);
   const [details, setDetails] = useState<ObjectDetails>();
   const [error, setError] = useState("");
+  const detailsFor = useRef<Inspection | undefined>(undefined);
   const controls = useRef(credentials);
   controls.current = credentials;
 
@@ -115,24 +126,36 @@ export function TableInspector({
   }, [subject]);
 
   useEffect(() => {
-    let visible = true;
+    detailsFor.current = undefined;
     setDetails(undefined);
+    setError("");
+  }, [current]);
+
+  useEffect(() => {
+    if (shouldDeferObjectDetails(current, section)) return;
+    if (detailsFor.current === current) return;
+    let visible = true;
+    let settled = false;
+    detailsFor.current = current;
     setError("");
     void controls
       .current(current)
       .then((scope) => dispatch("object_details", { scope, object: current.object }))
       .then(
         (value) => {
+          settled = true;
           if (visible) setDetails(value);
         },
         (error: unknown) => {
+          if (detailsFor.current === current) detailsFor.current = undefined;
           if (visible) setError(errorMessage(error));
         },
       );
     return () => {
       visible = false;
+      if (!settled && detailsFor.current === current) detailsFor.current = undefined;
     };
-  }, [current]);
+  }, [current, section]);
 
   function move(amount: number) {
     setPath((path) => ({

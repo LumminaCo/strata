@@ -66,7 +66,37 @@ impl Metadata {
     /// Release cached driver handles when a long-running MCP process observes
     /// an edit to a profile, including a switch away from independent sessions.
     pub async fn release_catalogs(&self) {
-        self.catalogs.lock().await.clear();
+        let slots: Vec<_> = self
+            .catalogs
+            .lock()
+            .await
+            .drain()
+            .map(|(_, (_, slot))| slot)
+            .collect();
+        close_idle_slots(slots).await;
+    }
+
+    /// Close and remove any cached introspector handles for `connection_id` that
+    /// have no active callers, freeing a database session slot without disturbing
+    /// in-flight metadata requests.
+    pub async fn release_idle_catalog(&self, connection_id: Uuid) -> bool {
+        let idle = {
+            let mut catalogs = self.catalogs.lock().await;
+            let keys: Vec<_> = catalogs
+                .iter()
+                .filter_map(|(key, (_, slot))| {
+                    if key.0 != connection_id || Arc::strong_count(slot) != 1 {
+                        return None;
+                    }
+                    let catalog = slot.get()?;
+                    (Arc::strong_count(catalog) == 1).then(|| key.clone())
+                })
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| catalogs.remove(&key).map(|(_, slot)| slot))
+                .collect::<Vec<_>>()
+        };
+        close_idle_slots(idle).await > 0
     }
 
     pub async fn catalog(
@@ -267,10 +297,18 @@ impl Metadata {
             .lock()
             .await
             .retain(|key, _| key.0 != connection_id);
-        self.catalogs
-            .lock()
-            .await
-            .retain(|key, _| key.0 != connection_id);
+        let removed_catalogs = {
+            let mut catalogs = self.catalogs.lock().await;
+            let keys: Vec<_> = catalogs
+                .keys()
+                .filter(|key| key.0 == connection_id)
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| catalogs.remove(&key).map(|(_, slot)| slot))
+                .collect::<Vec<_>>()
+        };
+        close_idle_slots(removed_catalogs).await;
         let path = engine.paths.database.clone();
         tokio::task::spawn_blocking(move || {
             Database::open(&path)?.clear_catalog(&connection_id.to_string())
@@ -278,6 +316,23 @@ impl Metadata {
         .await
         .map_err(background_error)?
     }
+}
+
+async fn close_idle_slots(slots: Vec<CatalogSlot>) -> usize {
+    let mut closed = 0;
+    for slot in slots {
+        let Some(cell) = Arc::into_inner(slot) else {
+            continue;
+        };
+        let Some(catalog) = cell.into_inner() else {
+            continue;
+        };
+        if Arc::strong_count(&catalog) == 1 {
+            catalog.close().await;
+            closed += 1;
+        }
+    }
+    closed
 }
 
 async fn load_snapshot(catalog: &dyn Introspector, schema: &str) -> Result<CatalogSnapshot> {

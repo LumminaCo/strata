@@ -339,6 +339,12 @@ function keybindingEntries(): KeybindingEntry[] {
     },
     {
       group: "Navigation & workspace",
+      label: "Open settings",
+      description: "Open preferences, keybindings and connection settings.",
+      keys: shortcuts.settings,
+    },
+    {
+      group: "Navigation & workspace",
       label: "Inspect object at cursor",
       description: "Resolve and inspect the table or column under the cursor.",
       keys: shortcuts.navigate,

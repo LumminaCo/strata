@@ -64,6 +64,7 @@ describe("workspaceKeydown", () => {
       activity: vi.fn(),
       explorer: vi.fn(),
       results: vi.fn(),
+      settings: vi.fn(),
       navigate: vi.fn(),
       explain: vi.fn(),
       format: vi.fn(),
@@ -138,5 +139,24 @@ describe("workspaceKeydown", () => {
     const handlers = actions();
     expect(workspaceKeydown(key("Ctrl+Shift+J"), handlers, false)).toBe(false);
     expect(handlers.results).not.toHaveBeenCalled();
+  });
+
+  it("maps Ctrl+, and Cmd+, to settings and ignores shifted or alt variants", () => {
+    for (const shortcut of ["Ctrl+,", "Cmd+,"]) {
+      const handlers = actions();
+      const preventDefault = vi.fn();
+      expect(workspaceKeydown(key(shortcut, preventDefault), handlers, false), shortcut).toBe(true);
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(handlers.settings).toHaveBeenCalledOnce();
+    }
+    for (const shortcut of ["Ctrl+Shift+,", "Ctrl+Alt+,", "Alt+,", ","]) {
+      const handlers = actions();
+      const preventDefault = vi.fn();
+      expect(workspaceKeydown(key(shortcut, preventDefault), handlers, false), shortcut).toBe(
+        false,
+      );
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(handlers.settings).not.toHaveBeenCalled();
+    }
   });
 });

@@ -17,6 +17,7 @@ import type {
   Cell,
   Connection,
   DriverOptions,
+  ErrorDto,
   RunEvent,
   RunMode,
   SavedTab,
@@ -28,13 +29,21 @@ import type {
 } from "@/ipc/bindings/protocol";
 import { dispatch, errorMessage, runQuery } from "@/ipc/client";
 
+export interface QueryMessage {
+  level: string;
+  text: string;
+  /** Epoch milliseconds, shown beside the message. */
+  at: number;
+  error?: ErrorDto;
+}
+
 export interface Activity {
   session?: SessionInfo;
   busy?: "Connecting" | "Running" | "Stopping" | "Fetching rows";
   fetching?: string;
   results: ResultSet[];
   selected: string | null;
-  messages: { level: string; text: string }[];
+  messages: QueryMessage[];
   elapsed?: number;
   queryStartedAt?: number;
   diagnostic?: EditorDiagnostic;
@@ -70,9 +79,31 @@ type Modal =
       submit: (password: string, saveToKeychain: boolean) => void;
       cancel?: () => void;
     }
-  | { kind: "query"; name: string; reason: string; sql: string; submit: () => void };
+  | {
+      kind: "query";
+      connection: Connection;
+      reason: string;
+      sql: string;
+      manual: boolean;
+      submit: () => void;
+    };
+
+export function queryMessage(level: string, text: string, error?: ErrorDto): QueryMessage {
+  return { level, text, at: Date.now(), ...(error ? { error } : {}) };
+}
 
 export const idle: Activity = { results: [], selected: null, messages: [] };
+
+/** Agent permissions do not affect open sessions, so changing them alone keeps every tab connected. */
+export function changesOnlyAgentAccess(previous: Connection | undefined, next: Connection) {
+  const sessionFields = (value: Connection) =>
+    JSON.stringify({ ...value, agentAccess: null, allowAgentDdl: null }, Object.keys(next).sort());
+  return (
+    !!previous &&
+    JSON.stringify(previous.options) === JSON.stringify(next.options) &&
+    sessionFields(previous) === sessionFields(next)
+  );
+}
 
 // Only session scheduling may change while reusing a prompted credential.
 export function canReuseSessionPassword(previous: Connection | undefined, next: Connection) {
@@ -171,7 +202,7 @@ export function finishQueryActivity(
 ): Activity {
   const cacheNote = event.fromCache
     ? event.originalElapsedMs !== undefined
-      ? ` (cached · originally ${event.originalElapsedMs} ms)`
+      ? ` (cached, originally ${event.originalElapsedMs} ms)`
       : " (cached)"
     : "";
   return {
@@ -183,19 +214,21 @@ export function finishQueryActivity(
     elapsed: event.elapsedMs,
     messages: [
       ...current.messages,
-      {
-        level: "info",
-        text: `${event.statements} statements completed · ${event.elapsedMs} ms${cacheNote}`,
-      },
+      queryMessage(
+        "info",
+        `${event.statements} ${event.statements === 1 ? "statement" : "statements"} completed in ${event.elapsedMs} ms${cacheNote}`,
+      ),
     ],
   };
 }
 
 export function addMessage(level: string, text: string, show = false): ActivityChange {
+  // Created here so the time is the event's, not that of the frame that renders it.
+  const message = queryMessage(level, text);
   return (current) => ({
     ...current,
     selected: show ? "messages" : current.selected,
-    messages: [...current.messages, { level, text }],
+    messages: [...current.messages, message],
   });
 }
 
@@ -636,6 +669,10 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
     const id = value.id;
     const previous = profiles.find((existing) => existing.id === id);
     const alreadyExists = !!previous;
+    if (password === undefined && changesOnlyAgentAccess(previous, value)) {
+      setProfiles((current) => current.map((existing) => (existing.id === id ? value : existing)));
+      return;
+    }
     if (password !== undefined) passwords.current.set(id, password);
     else if (!canReuseSessionPassword(previous, value)) passwords.current.delete(id);
     setCatalogRevision((value) => value + 1);
@@ -726,7 +763,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
           id,
           addMessage(
             "info",
-            `Statement ${event.statementIndex + 1} · ${event.rows.toLocaleString()} rows affected`,
+            `Statement ${event.statementIndex + 1}: ${event.rows.toLocaleString()} ${event.rows === 1 ? "row" : "rows"} affected`,
           ),
         );
         break;
@@ -736,14 +773,16 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
       case "error": {
         const span = spans.get(event.statementIndex);
         const error = event.error;
+        const message = queryMessage(
+          error.kind === "cancelled" ? "info" : "error",
+          error.message,
+          error,
+        );
         if (error.kind === "bridge") closeSession(id);
         queueUpdate(id, (current) => ({
           ...current,
           selected: error.kind === "cancelled" ? current.selected : "messages",
-          messages: [
-            ...current.messages,
-            { level: error.kind === "cancelled" ? "info" : "error", text: error.message },
-          ],
+          messages: [...current.messages, message],
           session: error.kind === "bridge" ? undefined : current.session,
           diagnostic: span && error.kind === "db" ? { text: query.text, span, error } : undefined,
         }));
@@ -947,7 +986,6 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
             connectionName: connection.name,
             connectionKind: connection.kind,
             connectionEnv: connection.env,
-            connectionColor: connection.color,
             database:
               sessions.current.get(item.id)?.database ?? item.database ?? connection.database,
             mode: query.mode,
@@ -983,7 +1021,6 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
           connectionName: connection.name,
           connectionKind: connection.kind,
           connectionEnv: connection.env,
-          connectionColor: connection.color,
           database: sessions.current.get(item.id)?.database ?? item.database ?? connection.database,
           mode: query.mode,
           status: "error",
@@ -1028,9 +1065,10 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
           .join("\n\n");
         setModal({
           kind: "query",
-          name: profile.name,
+          connection: profile,
           reason: plan.confirmation,
           sql,
+          manual: !!active.transaction?.manual,
           submit: () => {
             setModal(undefined);
             void execute(tab, profile, query, true);
@@ -1099,7 +1137,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
             ...next,
             messages: [
               ...next.messages,
-              ...page.messages.map(([level, text]) => ({ level, text })),
+              ...page.messages.map(([level, text]) => queryMessage(level, text)),
             ],
           };
         });
@@ -1126,7 +1164,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
             ],
             messages: [
               ...current.messages,
-              ...next.page.messages.map(([level, text]) => ({ level, text })),
+              ...next.page.messages.map(([level, text]) => queryMessage(level, text)),
             ],
           }));
           nextCursor = next.page.nextResult ? next.cursorId : undefined;

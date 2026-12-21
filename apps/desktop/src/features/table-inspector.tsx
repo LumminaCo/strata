@@ -2,11 +2,12 @@ import { ArrowLeft, ArrowRight, ArrowUpRight, Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { DatabaseIcon } from "@/components/database-icon";
+import { SqlText } from "@/components/sql-text";
 import { Button } from "@/components/ui/button";
 import type {
   CatalogScope,
   Cell,
-  Definition,
+  Connection,
   ForeignKeyRef,
   ObjectDetails,
   ObjectKind,
@@ -14,17 +15,13 @@ import type {
 } from "@/ipc/bindings/protocol";
 import { dispatch, errorMessage } from "@/ipc/client";
 
-import { isRelationObject } from "./catalog-context-menu";
+import { buildSelectQuery, isRelationObject } from "./catalog-context-menu";
 import type { CatalogEntry } from "./catalog-explorer";
+import { EnvironmentNote } from "./query-bar";
 import { TableData } from "./table-data";
+import { TableStructure } from "./table-structure";
 
-export type InspectionSection =
-  | "Data"
-  | "Columns"
-  | "Keys & Indexes"
-  | "References"
-  | "DDL"
-  | "Info";
+export type InspectionSection = "Data" | "Structure" | "DDL";
 
 export interface Inspection extends CatalogEntry {
   column?: string;
@@ -34,23 +31,35 @@ export interface Inspection extends CatalogEntry {
   requestId?: number;
 }
 
-const sections: InspectionSection[] = [
-  "Data",
-  "Columns",
-  "Keys & Indexes",
-  "References",
-  "DDL",
-  "Info",
-];
+const sections: InspectionSection[] = ["Data", "Structure", "DDL"];
+
+const kindLabels: Record<ObjectKind, string> = {
+  table: "Table",
+  view: "View",
+  materialized_view: "Materialized view",
+  foreign_table: "Foreign table",
+  function: "Function",
+  procedure: "Procedure",
+  sequence: "Sequence",
+  synonym: "Synonym",
+};
 
 export function resolveInspectionSection(subject: Inspection): InspectionSection {
-  const relation = isRelationObject(subject.object.kind);
-  if (subject.section) {
-    if (relation || subject.section === "DDL" || subject.section === "Info") {
-      return subject.section;
-    }
+  // Only relations have rows and columns. Everything else is its definition.
+  if (!isRelationObject(subject.object.kind)) return "DDL";
+  return subject.section ?? (subject.column ? "Structure" : "Data");
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  const units = ["kB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
   }
-  return relation ? (subject.column ? "Columns" : "Data") : "DDL";
+  return `${value.toLocaleString("en-US", { maximumFractionDigits: value < 10 ? 1 : 0 })} ${units[unit]}`;
 }
 
 export function resolveNavigationTarget(kind: ObjectKind, full: boolean): "tab" | "pinned" {
@@ -64,6 +73,8 @@ interface Props {
   full?: boolean;
   credentials: (entry: CatalogEntry) => Promise<CatalogScope>;
   promote?: (entry: Inspection) => void;
+  onCopyDdl?: (entry: CatalogEntry) => void;
+  onNewQuery?: (entry: CatalogEntry, sql: string) => void;
   onValue: (name: string, value: Cell, kind?: string) => void;
   onFollowForeignKey?: (options: {
     entry: CatalogEntry;
@@ -79,6 +90,8 @@ export function TableInspector({
   full,
   credentials,
   promote,
+  onCopyDdl,
+  onNewQuery,
   onValue,
   onFollowForeignKey,
 }: Props) {
@@ -93,7 +106,6 @@ export function TableInspector({
   const [error, setError] = useState("");
   const controls = useRef(credentials);
   controls.current = credentials;
-  const column = useRef<HTMLTableRowElement>(null);
 
   useEffect(() => {
     if (subject.requestId === appliedRequest.current) return;
@@ -122,10 +134,6 @@ export function TableInspector({
     };
   }, [current]);
 
-  useEffect(() => {
-    column.current?.scrollIntoView({ block: "nearest" });
-  }, [details, section]);
-
   function move(amount: number) {
     setPath((path) => ({
       ...path,
@@ -152,8 +160,6 @@ export function TableInspector({
 
   const name = `${current.object.schema}.${current.object.name}`;
   const info = details?.detail;
-  const foreign = info?.constraints.filter((entry) => !!entry.related) ?? [];
-  const incoming = info?.referenced_by ?? [];
   const content = (() => {
     if (section === "Data" && table)
       return (
@@ -174,87 +180,64 @@ export function TableInspector({
         </p>
       );
     if (!details) return <div className="results-empty">Loading object details…</div>;
-    switch (section) {
-      case "Columns":
-        return (
-          <table className="object-columns">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Nullable</th>
-                <th>Default</th>
-                <th>Comment</th>
-              </tr>
-            </thead>
-            <tbody>
-              {info?.columns.map((item) => (
-                <tr
-                  key={item.name}
-                  data-active={current.column === item.name}
-                  ref={current.column === item.name ? column : undefined}
-                >
-                  <th>{item.name}</th>
-                  <td>{item.db_type}</td>
-                  <td>{item.nullable ? "Yes" : "No"}</td>
-                  <td>{item.default}</td>
-                  <td>{item.comment}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        );
-      case "Keys & Indexes":
-        return (
-          <div className="object-details">
-            <Definitions title="Constraints" rows={info?.constraints ?? []} follow={follow} />
-            <Definitions title="Indexes" rows={info?.indexes ?? []} follow={follow} />
-          </div>
-        );
-      case "References":
-        return (
-          <div className="object-details">
-            <Definitions title="Outgoing" rows={foreign} follow={follow} />
-            <Definitions title="Incoming" rows={incoming} follow={follow} />
-          </div>
-        );
-      case "DDL":
-        return <ObjectDdlView ddl={details.ddl} onError={setError} />;
-      case "Info":
-        return (
-          <dl className="object-info">
-            <dt>Connection</dt>
-            <dd>{current.connection.name}</dd>
-            <dt>Database</dt>
-            <dd>{current.database}</dd>
-            <dt>Object</dt>
-            <dd>{name}</dd>
-            <dt>Kind</dt>
-            <dd>{current.object.kind.replaceAll("_", " ")}</dd>
-            {current.object.rows !== null && (
-              <>
-                <dt>Estimated rows</dt>
-                <dd>{current.object.rows}</dd>
-              </>
-            )}
-            {info && (
-              <>
-                <dt>Size</dt>
-                <dd>{info.size_bytes.toLocaleString()} bytes</dd>
-              </>
-            )}
-            {current.object.comment && (
-              <>
-                <dt>Comment</dt>
-                <dd>{current.object.comment}</dd>
-              </>
-            )}
-          </dl>
-        );
-      case "Data":
-        return null;
-    }
+    if (section === "Structure" && info)
+      return (
+        <TableStructure
+          object={current.object}
+          detail={info}
+          column={current.column}
+          onFollow={(reference) => void follow(reference)}
+        />
+      );
+    return (
+      <ObjectDdlView
+        ddl={details.ddl}
+        kind={current.connection.kind}
+        // A whole tab already has the button in its bar.
+        copyable={!full}
+        onError={setError}
+      />
+    );
   })();
+  const history = (
+    <>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label="Previous table"
+        title="Back (Alt+Left)"
+        disabled={path.index === 0}
+        onClick={() => move(-1)}
+      >
+        <ArrowLeft />
+      </Button>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label="Next table"
+        title="Forward (Alt+Right)"
+        disabled={path.index + 1 >= path.items.length}
+        onClick={() => move(1)}
+      >
+        <ArrowRight />
+      </Button>
+    </>
+  );
+  const tabs = (
+    <div className="underline-tabs" role="tablist" aria-label="Table sections">
+      {(table ? sections : (["DDL"] as const)).map((item) => (
+        <button
+          key={item}
+          type="button"
+          role="tab"
+          aria-selected={section === item}
+          onClick={() => setSection(item)}
+        >
+          {item}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <div
@@ -268,78 +251,77 @@ export function TableInspector({
         }
       }}
     >
-      <header className="table-inspector-header">
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Previous table"
-          disabled={path.index === 0}
-          onClick={() => move(-1)}
-        >
-          <ArrowLeft />
-        </Button>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Next table"
-          disabled={path.index + 1 >= path.items.length}
-          onClick={() => move(1)}
-        >
-          <ArrowRight />
-        </Button>
-        <DatabaseIcon kind={current.connection.kind} />
-        <strong>{name}</strong>
-        {promote && (
-          <Button size="xs" variant="ghost" onClick={() => promote(current)}>
-            <ArrowUpRight /> Open as tab
-          </Button>
-        )}
-      </header>
-      <div className="table-inspector-tabs" role="tablist" aria-label="Table sections">
-        {(table ? sections : (["DDL", "Info"] as const)).map((item) => (
-          <Button
-            role="tab"
-            aria-selected={section === item}
-            key={item}
-            variant="ghost"
-            size="xs"
-            onClick={() => setSection(item)}
-          >
-            {item}
-          </Button>
-        ))}
-      </div>
-      <div className="table-inspector-body">
-        {full && (foreign.length > 0 || incoming.length > 0) && (
-          <aside className="related-tables" aria-label="Related tables">
-            {[...foreign, ...incoming].map(
-              (entry, index) =>
-                entry.related && (
-                  <Button
-                    variant="ghost"
-                    key={`${entry.name}-${index}`}
-                    title={entry.name}
-                    onClick={() => {
-                      if (entry.related) void follow(entry.related);
-                    }}
-                  >
-                    {entry.related.schema}.{entry.related.name}
-                  </Button>
-                ),
-            )}
-          </aside>
-        )}
-        <div className="table-inspector-content">{content}</div>
-      </div>
+      {full ? (
+        <>
+          <div className="context-bar" role="toolbar" aria-label="Table">
+            {history}
+            <div className="bar-target">
+              <DatabaseIcon kind={current.connection.kind} />
+              <strong title={current.connection.name}>{current.connection.name}</strong>
+              {[current.database, current.object.schema, current.object.name].map((part, index) => (
+                <span key={index} className="bar-crumb">
+                  <span className="bar-slash">/</span>
+                  {part}
+                </span>
+              ))}
+            </div>
+            <EnvironmentNote profile={current.connection} />
+            <div className="bar-end">
+              <Button variant="ghost" className="bar-wide" onClick={() => onCopyDdl?.(current)}>
+                Copy DDL
+              </Button>
+              {table && (
+                <Button
+                  className="bar-commit"
+                  onClick={() => onNewQuery?.(current, buildSelectQuery(current))}
+                >
+                  New query
+                </Button>
+              )}
+            </div>
+          </div>
+          <header className="table-title">
+            <h1>
+              <small>{current.object.schema}.</small>
+              {current.object.name}
+            </h1>
+            <p>
+              <span>{kindLabels[current.object.kind]}</span>
+              {current.object.rows !== null && current.object.rows >= 0 && (
+                <span>{current.object.rows.toLocaleString("en-US")} rows (est.)</span>
+              )}
+              {info && info.size_bytes > 0 && <span>{formatBytes(info.size_bytes)}</span>}
+            </p>
+          </header>
+          {current.object.comment && <p className="table-comment">{current.object.comment}</p>}
+          {tabs}
+        </>
+      ) : (
+        <header className="table-inspector-header">
+          {path.items.length > 1 && history}
+          <strong>{name}</strong>
+          {tabs}
+          {promote && (
+            <Button size="text" variant="link" onClick={() => promote(current)}>
+              <ArrowUpRight /> Open as tab
+            </Button>
+          )}
+        </header>
+      )}
+      <div className="table-inspector-content">{content}</div>
     </div>
   );
 }
 
 export function ObjectDdlView({
   ddl,
+  kind,
+  copyable = true,
   onError,
 }: {
   ddl: string;
+  kind?: Connection["kind"];
+  copyable?: boolean;
   onError: (message: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -364,53 +346,23 @@ export function ObjectDdlView({
 
   return (
     <div className="object-details object-ddl">
-      <div className="object-ddl-actions">
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="object-ddl-copy"
-          onClick={copy}
-        >
-          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-          {copied ? "Copied" : "Copy DDL"}
-        </Button>
-      </div>
-      <pre tabIndex={0}>{ddl}</pre>
+      {copyable && (
+        <div className="object-ddl-actions">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="object-ddl-copy"
+            onClick={copy}
+          >
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+            {copied ? "Copied" : "Copy DDL"}
+          </Button>
+        </div>
+      )}
+      <pre tabIndex={0}>
+        <SqlText sql={ddl} kind={kind} />
+      </pre>
     </div>
-  );
-}
-
-function Definitions({
-  title,
-  rows,
-  follow,
-}: {
-  title: string;
-  rows: Definition[];
-  follow: (ref: ObjectReference) => Promise<void>;
-}) {
-  return (
-    <section>
-      <h3>{title}</h3>
-      {!rows.length && <p>No entries</p>}
-      {rows.map((row) => (
-        <article key={row.name}>
-          <strong>{row.name}</strong>
-          <pre>{row.sql}</pre>
-          {row.related && (
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                if (row.related) void follow(row.related);
-              }}
-            >
-              {row.related.schema}.{row.related.name}
-            </Button>
-          )}
-        </article>
-      ))}
-    </section>
   );
 }

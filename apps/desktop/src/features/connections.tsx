@@ -1,8 +1,8 @@
-import { FlaskConical, Link2 } from "lucide-react";
+import { Check, ChevronRight, Link2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { DatabaseIcon } from "@/components/database-icon";
-
+import { SqlText } from "@/components/sql-text";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -24,9 +24,47 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import type { Connection, DriverOptions } from "@/ipc/bindings/protocol";
 import { browserMode, dispatch, errorMessage } from "@/ipc/client";
+import { shortVersion } from "@/lib/server-version";
+
+const environments = [
+  { value: "dev", label: "Development", note: "Asks only when WHERE is missing" },
+  { value: "staging", label: "Staging", note: "Asks only when WHERE is missing" },
+  { value: "prod", label: "Production", note: "Asks before statements that may write" },
+] as const;
+
+const tlsLabels: Record<Connection["tls"], string> = {
+  prefer: "Prefer",
+  disable: "Disable",
+  require: "Require",
+  "verify-ca": "Verify CA",
+  "verify-full": "Verify full",
+};
+
+/** One line for the options that stay folded, so nothing important is hidden. */
+export function summarizeOptions(profile: Connection): string {
+  const options = profile.options;
+  const encryption = options?.encryption ?? (options?.encrypt === false ? "off" : "on");
+  const parts = [
+    profile.kind === "sqlserver"
+      ? `encryption ${encryption}`
+      : `TLS ${tlsLabels[profile.tls].toLowerCase()}`,
+  ];
+  if (options?.role) parts.push(options.role);
+  parts.push(
+    options?.session_mode === "shared"
+      ? "shared session"
+      : options?.session_mode === "pool"
+        ? `pool of ${options.pool_size ?? 4}`
+        : "independent sessions",
+  );
+  if (profile.folder?.trim()) parts.push(`folder ${profile.folder.trim()}`);
+  return parts.join(", ");
+}
 
 export function defaultConnectionSecret(isBrowserMode = browserMode): Connection["secret"] {
   return isBrowserMode ? "prompt" : "keychain";
@@ -102,6 +140,7 @@ export function ConnectionForm({
   );
   const [busy, setBusy] = useState(false);
   const [confirmSave, setConfirmSave] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const options = profile.options ?? emptyOptions;
   const windowsAuth = profile.kind === "sqlserver" && options.auth === "windows";
@@ -127,6 +166,17 @@ export function ConnectionForm({
 
   function field<K extends keyof Connection>(key: K, value: Connection[K]) {
     setProfile((current) => ({ ...current, [key]: value }));
+    setFeedback(undefined);
+  }
+
+  /** Production and read-only connections never let agents write. */
+  function restrict(change: Partial<Connection>) {
+    setProfile((current) => {
+      const next = { ...current, ...change };
+      if ((next.env === "prod" || next.readOnly) && next.agentAccess === "write")
+        return { ...next, agentAccess: "read", allowAgentDdl: false };
+      return next;
+    });
     setFeedback(undefined);
   }
 
@@ -180,7 +230,9 @@ export function ConnectionForm({
         profile: connection(),
         password: submittedPassword ?? session?.password,
       });
-      setFeedback({ text: `${result.version} · ${result.elapsedMs} ms` });
+      setFeedback({
+        text: `Connected in ${result.elapsedMs} ms, ${shortVersion(result.version)}`,
+      });
     });
   }
 
@@ -265,7 +317,7 @@ export function ConnectionForm({
         </Button>
       )}
       <Button type="button" variant="outline" disabled={busy} onClick={test}>
-        <FlaskConical /> Test connection
+        Test connection
       </Button>
       <Button type="submit" disabled={busy}>
         Save connection
@@ -275,394 +327,440 @@ export function ConnectionForm({
 
   return (
     <>
-      <div className="url-row">
-        <Input
-          aria-label="Connection URL"
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="PostgreSQL, SQL Server, or Oracle URL"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-        />
-        <Button type="button" variant="outline" disabled={busy || !url.trim()} onClick={paste}>
-          <Link2 /> Paste URL
-        </Button>
-      </div>
       {browserMode && import.meta.env.DEV && !initial.id && (
-        <div className="toolbar-actions">
-          <Button
-            type="button"
-            variant="ghost"
-            className="fixture-button"
-            disabled={busy}
-            onClick={localFixture}
-          >
+        <div className="connection-fixtures">
+          <Button type="button" variant="ghost" disabled={busy} onClick={localFixture}>
             <DatabaseIcon kind="postgres" /> Use local PostgreSQL
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            className="fixture-button"
-            disabled={busy}
-            onClick={sqlServerFixture}
-          >
+          <Button type="button" variant="ghost" disabled={busy} onClick={sqlServerFixture}>
             <DatabaseIcon kind="sqlserver" /> Use local SQL Server
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            className="fixture-button"
-            disabled={busy}
-            onClick={oracleFixture}
-          >
+          <Button type="button" variant="ghost" disabled={busy} onClick={oracleFixture}>
             <DatabaseIcon kind="oracle" /> Use local Oracle
           </Button>
         </div>
       )}
-      <form onSubmit={save} className="connection-form">
+      <form
+        onSubmit={save}
+        className="connection-form"
+        onInvalidCapture={(event) => {
+          // A folded field cannot take focus, so open its group before the browser reports it.
+          if ((event.target as HTMLElement).closest("details")) setMoreOpen(true);
+        }}
+      >
         <fieldset disabled={busy} className="connection-fields">
-          <Field name="connection-kind" label="Driver">
-            <div className="driver-select">
-              <DatabaseIcon kind={profile.kind} className="driver-select-icon" />
-              <Select
-                id="connection-kind"
-                value={profile.kind}
-                disabled={!!initial.id}
-                onValueChange={(kind) => {
-                  setProfile((current) => ({
-                    ...current,
-                    kind,
-                    options: null,
-                    port: kind === "sqlserver" ? 1433 : kind === "oracle" ? 1521 : 5432,
-                    database:
-                      kind === "sqlserver" ? "master" : kind === "oracle" ? "FREEPDB1" : "postgres",
-                  }));
+          <div className="connection-details">
+            <div className="connection-url">
+              <Link2 aria-hidden="true" />
+              <Input
+                aria-label="Connection URL"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Paste a connection URL to fill everything in"
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  event.preventDefault();
+                  if (url.trim()) paste();
                 }}
-                items={[
-                  { value: "postgres", label: "PostgreSQL" },
-                  { value: "sqlserver", label: "SQL Server" },
-                  { value: "oracle", label: "Oracle" },
-                ]}
               />
+              {url.trim() && (
+                <Button type="button" variant="link" size="text" onClick={paste}>
+                  Fill in
+                </Button>
+              )}
             </div>
-          </Field>
-          <Field name="connection-name" label="Name">
-            <Input
-              id="connection-name"
-              required
-              value={profile.name}
-              onChange={(event) => field("name", event.target.value)}
-            />
-          </Field>
-          <Field name="connection-env" label="Environment">
-            <Select
-              id="connection-env"
-              value={profile.env}
-              onValueChange={(env) => field("env", env)}
-              items={[
-                { value: "dev", label: "Development" },
-                { value: "staging", label: "Staging" },
-                { value: "prod", label: "Production" },
-              ]}
-            />
-          </Field>
-          <div className="endpoint-fields">
-            <Field name="connection-host" label="Host">
-              <Input
-                id="connection-host"
-                required
-                value={profile.host}
-                onChange={(event) => field("host", event.target.value)}
-              />
-            </Field>
-            <Field name="connection-port" label="Port">
-              <Input
-                id="connection-port"
-                type="number"
-                min={1}
-                max={65535}
-                required
-                value={profile.port || ""}
-                onChange={(event) => field("port", Number(event.target.value))}
-              />
-            </Field>
-          </div>
-          <Field
-            name="connection-db"
-            label={profile.kind === "oracle" ? "Service name" : "Database"}
-          >
-            <Input
-              id="connection-db"
-              required
-              value={profile.database}
-              onChange={(event) => field("database", event.target.value)}
-            />
-          </Field>
-          <Field name="connection-user" label="User">
-            <Input
-              id="connection-user"
-              required={!windowsAuth}
-              disabled={windowsAuth}
-              value={profile.user}
-              onChange={(event) => field("user", event.target.value)}
-            />
-          </Field>
-          <Field name="connection-secret" label="Authentication">
-            <Select
-              id="connection-secret"
-              value={source}
-              onValueChange={(chosen) => {
+            <Segmented
+              name="connection-kind"
+              className="connection-engine"
+              aria-label="Database engine"
+              value={profile.kind}
+              onValueChange={(kind) => {
                 setProfile((current) => ({
                   ...current,
-                  secret: chosen === "env" ? "env:" : chosen === "windows" ? "prompt" : chosen,
-                  options:
-                    current.kind === "sqlserver"
-                      ? { ...options, auth: chosen === "windows" ? "windows" : null }
-                      : current.options,
+                  kind,
+                  options: null,
+                  port: kind === "sqlserver" ? 1433 : kind === "oracle" ? 1521 : 5432,
+                  database:
+                    kind === "sqlserver" ? "master" : kind === "oracle" ? "FREEPDB1" : "postgres",
                 }));
-                if (chosen === "env" || chosen === "windows") setPassword(undefined);
               }}
-              items={[
-                ...(browserMode ? [] : [{ value: "keychain", label: "OS keychain" }]),
-                { value: "prompt", label: "Prompt for password" },
-                { value: "env", label: "Environment variable" },
-                ...(profile.kind === "sqlserver" &&
-                !browserMode &&
-                navigator.userAgent.includes("Windows")
-                  ? [{ value: "windows", label: "Windows integrated" }]
-                  : []),
-              ]}
+              items={(
+                [
+                  ["postgres", "PostgreSQL"],
+                  ["sqlserver", "SQL Server"],
+                  ["oracle", "Oracle"],
+                ] as const
+              ).map(([value, label]) => ({
+                value,
+                disabled: !!initial.id && value !== profile.kind,
+                label: (
+                  <>
+                    <DatabaseIcon kind={value} />
+                    {label}
+                  </>
+                ),
+              }))}
             />
-          </Field>
-          {source === "env" ? (
-            <Field name="connection-variable" label="Variable name">
+            <Field name="connection-name" label="Name">
               <Input
-                id="connection-variable"
+                id="connection-name"
                 required
-                value={envVariable}
-                placeholder="PG_PASSWORD"
-                onChange={(event) => setEnvVariable(event.target.value)}
+                value={profile.name}
+                onChange={(event) => field("name", event.target.value)}
               />
             </Field>
-          ) : (
-            !windowsAuth && (
+            <div className="endpoint-fields">
+              <Field name="connection-host" label="Host">
+                <Input
+                  id="connection-host"
+                  required
+                  value={profile.host}
+                  onChange={(event) => field("host", event.target.value)}
+                />
+              </Field>
+              <Field name="connection-port" label="Port">
+                <Input
+                  id="connection-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  required
+                  value={profile.port || ""}
+                  onChange={(event) => field("port", Number(event.target.value))}
+                />
+              </Field>
+            </div>
+            <div className="connection-pair">
               <Field
-                name="connection-password"
-                label={source === "prompt" ? "Password (session only)" : "Password"}
+                name="connection-db"
+                label={profile.kind === "oracle" ? "Service name" : "Database"}
               >
                 <Input
-                  id="connection-password"
-                  type="password"
-                  autoComplete="off"
-                  required={source === "keychain" && !(initial.secret === "keychain" && initial.id)}
-                  value={password ?? ""}
-                  placeholder={
-                    source === "keychain"
-                      ? initial.secret === "keychain" && initial.id
-                        ? "Keep saved password"
-                        : "Saved in OS keychain"
-                      : session?.password !== undefined
-                        ? "Keep session password"
-                        : "Not saved for future sessions"
-                  }
-                  onChange={(event) => setPassword(event.target.value || undefined)}
-                />
-              </Field>
-            )
-          )}
-          {profile.kind === "sqlserver" ? (
-            <>
-              <Field name="connection-instance" label="Named instance">
-                <Input
-                  id="connection-instance"
-                  value={options.instance ?? ""}
-                  onChange={(event) => option("instance", event.target.value || null)}
-                />
-              </Field>
-              <Field name="connection-encrypt" label="Encryption">
-                <Select
-                  id="connection-encrypt"
-                  value={options.encryption ?? (options.encrypt === false ? "off" : "on")}
-                  onValueChange={(encryption) => option("encryption", encryption)}
-                  items={[
-                    { value: "on", label: "On" },
-                    { value: "off", label: "Off" },
-                    { value: "strict", label: "Strict" },
-                  ]}
-                />
-              </Field>
-              <Label className="read-only-field">
-                <input
-                  type="checkbox"
-                  checked={!!options.trust_server_cert && options.encryption !== "strict"}
-                  disabled={options.encryption === "strict"}
-                  onChange={(event) => option("trust_server_cert", event.target.checked)}
-                />
-                Trust server certificate
-              </Label>
-            </>
-          ) : (
-            <Field name="connection-tls" label="TLS">
-              <Select
-                id="connection-tls"
-                value={profile.tls}
-                onValueChange={(tls) => field("tls", tls)}
-                items={[
-                  { value: "prefer", label: "Prefer" },
-                  { value: "disable", label: "Disable" },
-                  { value: "require", label: "Require" },
-                  { value: "verify-ca", label: "Verify CA" },
-                  { value: "verify-full", label: "Verify full" },
-                ]}
-              />
-            </Field>
-          )}
-          {profile.kind === "oracle" && (
-            <>
-              <Field name="connection-sid" label="SID (optional)">
-                <Input
-                  id="connection-sid"
-                  value={options.sid ?? ""}
-                  onChange={(event) => option("sid", event.target.value || null)}
-                />
-              </Field>
-              <Field name="connection-role" label="Oracle role">
-                <Select
-                  id="connection-role"
-                  value={options.role ?? ""}
-                  onValueChange={(role) => option("role", role || null)}
-                  items={[
-                    { value: "", label: "Default" },
-                    { value: "SYSDBA", label: "SYSDBA" },
-                    { value: "SYSOPER", label: "SYSOPER" },
-                  ]}
-                />
-              </Field>
-              <Field name="connection-descriptor" label="TNS descriptor (optional)">
-                <Input
-                  id="connection-descriptor"
-                  value={options.descriptor ?? ""}
-                  onChange={(event) => option("descriptor", event.target.value || null)}
-                />
-              </Field>
-              <Field name="connection-wallet" label="Wallet path (optional)">
-                <Input
-                  id="connection-wallet"
-                  value={options.wallet ?? ""}
-                  onChange={(event) => option("wallet", event.target.value || null)}
-                />
-              </Field>
-            </>
-          )}
-          <Field name="connection-folder" label="Folder">
-            <Input
-              id="connection-folder"
-              value={profile.folder ?? ""}
-              onChange={(event) => field("folder", event.target.value)}
-            />
-          </Field>
-          <Field name="connection-color" label="Color">
-            <Select
-              id="connection-color"
-              value={profile.color ?? ""}
-              onValueChange={(color) => field("color", color || null)}
-              items={[
-                { value: "", label: "Environment default" },
-                { value: "blue", label: "Blue" },
-                { value: "green", label: "Green" },
-                { value: "amber", label: "Amber" },
-                { value: "red", label: "Red" },
-              ]}
-            />
-          </Field>
-          <Field name="connection-agent" label="Agent access">
-            <Select
-              id="connection-agent"
-              value={profile.agentAccess}
-              onValueChange={(agentAccess) => field("agentAccess", agentAccess)}
-              items={[
-                { value: "none", label: "Disabled" },
-                { value: "read", label: "Read" },
-                {
-                  value: "write",
-                  label: "Read and write",
-                  disabled: profile.env === "prod" || profile.readOnly,
-                },
-              ]}
-            />
-          </Field>
-          {profile.agentAccess === "write" && profile.env !== "prod" && !profile.readOnly && (
-            <Label className="read-only-field">
-              <input
-                type="checkbox"
-                checked={profile.allowAgentDdl}
-                onChange={(event) => field("allowAgentDdl", event.target.checked)}
-              />
-              Allow agent DDL
-            </Label>
-          )}
-          <Label className="read-only-field">
-            <input
-              type="checkbox"
-              checked={profile.readOnly}
-              onChange={(event) => field("readOnly", event.target.checked)}
-            />
-            Read-only
-          </Label>
-          <div className="session-fields">
-            <Field name="connection-session-mode" label="Sessions">
-              <Select
-                id="connection-session-mode"
-                value={options.session_mode}
-                onValueChange={(mode) =>
-                  field("options", {
-                    ...options,
-                    session_mode: mode,
-                    pool_size: mode === "pool" ? (options.pool_size ?? 4) : null,
-                  })
-                }
-                items={[
-                  { value: "independent", label: "Independent sessions" },
-                  { value: "shared", label: "Shared session" },
-                  { value: "pool", label: "Connection pool" },
-                ]}
-              />
-            </Field>
-            {options.session_mode === "pool" && (
-              <Field name="connection-pool-size" label="Max sessions">
-                <Input
-                  id="connection-pool-size"
-                  type="number"
+                  id="connection-db"
                   required
-                  min={1}
-                  max={100}
-                  value={options.pool_size ?? ""}
-                  onChange={(event) =>
-                    option("pool_size", event.target.value ? event.target.valueAsNumber : null)
-                  }
+                  value={profile.database}
+                  onChange={(event) => field("database", event.target.value)}
                 />
               </Field>
-            )}
-            <p className="session-description">
-              {options.session_mode === "independent"
-                ? "Each tab and MCP query opens its own database session."
-                : options.session_mode === "shared"
-                  ? "Tabs, the explorer and MCP take turns using one session. An open transaction reserves it."
-                  : "Tabs, the explorer and MCP reuse sessions up to this limit. Extra requests wait."}
-            </p>
+              <Field name="connection-user" label="User">
+                <Input
+                  id="connection-user"
+                  required={!windowsAuth}
+                  disabled={windowsAuth}
+                  value={profile.user}
+                  onChange={(event) => field("user", event.target.value)}
+                />
+              </Field>
+            </div>
+            <div className="connection-pair">
+              {source === "env" ? (
+                <Field name="connection-variable" label="Variable name">
+                  <Input
+                    id="connection-variable"
+                    required
+                    value={envVariable}
+                    placeholder="PG_PASSWORD"
+                    onChange={(event) => setEnvVariable(event.target.value)}
+                  />
+                </Field>
+              ) : (
+                !windowsAuth && (
+                  <Field
+                    name="connection-password"
+                    label={source === "prompt" ? "Password (session only)" : "Password"}
+                  >
+                    <Input
+                      id="connection-password"
+                      type="password"
+                      autoComplete="off"
+                      required={
+                        source === "keychain" && !(initial.secret === "keychain" && initial.id)
+                      }
+                      value={password ?? ""}
+                      placeholder={
+                        source === "keychain"
+                          ? initial.secret === "keychain" && initial.id
+                            ? "Keep saved password"
+                            : "Saved in OS keychain"
+                          : session?.password !== undefined
+                            ? "Keep session password"
+                            : "Not saved for future sessions"
+                      }
+                      onChange={(event) => setPassword(event.target.value || undefined)}
+                    />
+                  </Field>
+                )
+              )}
+              <Field name="connection-secret" label="Password from">
+                <Select
+                  id="connection-secret"
+                  value={source}
+                  onValueChange={(chosen) => {
+                    setProfile((current) => ({
+                      ...current,
+                      secret: chosen === "env" ? "env:" : chosen === "windows" ? "prompt" : chosen,
+                      options:
+                        current.kind === "sqlserver"
+                          ? { ...options, auth: chosen === "windows" ? "windows" : null }
+                          : current.options,
+                    }));
+                    if (chosen === "env" || chosen === "windows") setPassword(undefined);
+                  }}
+                  items={[
+                    ...(browserMode ? [] : [{ value: "keychain", label: "OS keychain" }]),
+                    { value: "prompt", label: "Prompt for password" },
+                    { value: "env", label: "Environment variable" },
+                    ...(profile.kind === "sqlserver" &&
+                    !browserMode &&
+                    navigator.userAgent.includes("Windows")
+                      ? [{ value: "windows", label: "Windows integrated" }]
+                      : []),
+                  ]}
+                />
+              </Field>
+            </div>
+            <details
+              className="connection-more"
+              open={moreOpen}
+              onToggle={(event) => setMoreOpen(event.currentTarget.open)}
+            >
+              <summary>
+                <ChevronRight aria-hidden="true" />
+                <strong>More options</strong>
+                {!moreOpen && <span>{summarizeOptions(profile)}</span>}
+              </summary>
+              <div className="connection-more-fields">
+                {profile.kind === "sqlserver" ? (
+                  <>
+                    <Field name="connection-instance" label="Named instance">
+                      <Input
+                        id="connection-instance"
+                        value={options.instance ?? ""}
+                        onChange={(event) => option("instance", event.target.value || null)}
+                      />
+                    </Field>
+                    <Field name="connection-encrypt" label="Encryption">
+                      <Select
+                        id="connection-encrypt"
+                        value={options.encryption ?? (options.encrypt === false ? "off" : "on")}
+                        onValueChange={(encryption) => option("encryption", encryption)}
+                        items={[
+                          { value: "on", label: "On" },
+                          { value: "off", label: "Off" },
+                          { value: "strict", label: "Strict" },
+                        ]}
+                      />
+                    </Field>
+                    <Label className="connection-check">
+                      <input
+                        type="checkbox"
+                        checked={!!options.trust_server_cert && options.encryption !== "strict"}
+                        disabled={options.encryption === "strict"}
+                        onChange={(event) => option("trust_server_cert", event.target.checked)}
+                      />
+                      Trust server certificate
+                    </Label>
+                  </>
+                ) : (
+                  <Field name="connection-tls" label="TLS">
+                    <Select
+                      id="connection-tls"
+                      value={profile.tls}
+                      onValueChange={(tls) => field("tls", tls)}
+                      items={[
+                        { value: "prefer", label: "Prefer" },
+                        { value: "disable", label: "Disable" },
+                        { value: "require", label: "Require" },
+                        { value: "verify-ca", label: "Verify CA" },
+                        { value: "verify-full", label: "Verify full" },
+                      ]}
+                    />
+                  </Field>
+                )}
+                {profile.kind === "oracle" && (
+                  <>
+                    <Field name="connection-sid" label="SID (optional)">
+                      <Input
+                        id="connection-sid"
+                        value={options.sid ?? ""}
+                        onChange={(event) => option("sid", event.target.value || null)}
+                      />
+                    </Field>
+                    <Field name="connection-role" label="Oracle role">
+                      <Select
+                        id="connection-role"
+                        value={options.role ?? ""}
+                        onValueChange={(role) => option("role", role || null)}
+                        items={[
+                          { value: "", label: "Default" },
+                          { value: "SYSDBA", label: "SYSDBA" },
+                          { value: "SYSOPER", label: "SYSOPER" },
+                        ]}
+                      />
+                    </Field>
+                    <Field name="connection-descriptor" label="TNS descriptor (optional)">
+                      <Input
+                        id="connection-descriptor"
+                        value={options.descriptor ?? ""}
+                        onChange={(event) => option("descriptor", event.target.value || null)}
+                      />
+                    </Field>
+                    <Field name="connection-wallet" label="Wallet path (optional)">
+                      <Input
+                        id="connection-wallet"
+                        value={options.wallet ?? ""}
+                        onChange={(event) => option("wallet", event.target.value || null)}
+                      />
+                    </Field>
+                  </>
+                )}
+                <div className="session-fields">
+                  <Field name="connection-session-mode" label="Sessions">
+                    <Select
+                      id="connection-session-mode"
+                      value={options.session_mode}
+                      onValueChange={(mode) =>
+                        field("options", {
+                          ...options,
+                          session_mode: mode,
+                          pool_size: mode === "pool" ? (options.pool_size ?? 4) : null,
+                        })
+                      }
+                      items={[
+                        { value: "independent", label: "Independent sessions" },
+                        { value: "shared", label: "Shared session" },
+                        { value: "pool", label: "Connection pool" },
+                      ]}
+                    />
+                  </Field>
+                  {options.session_mode === "pool" && (
+                    <Field name="connection-pool-size" label="Max sessions">
+                      <Input
+                        id="connection-pool-size"
+                        type="number"
+                        required
+                        min={1}
+                        max={100}
+                        value={options.pool_size ?? ""}
+                        onChange={(event) =>
+                          option(
+                            "pool_size",
+                            event.target.value ? event.target.valueAsNumber : null,
+                          )
+                        }
+                      />
+                    </Field>
+                  )}
+                  <p className="session-description">
+                    {options.session_mode === "independent"
+                      ? "Each tab and MCP query opens its own database session."
+                      : options.session_mode === "shared"
+                        ? "Tabs, the explorer and MCP take turns using one session. An open transaction reserves it."
+                        : "Tabs, the explorer and MCP reuse sessions up to this limit. Extra requests wait."}
+                  </p>
+                </div>
+                <Field name="connection-folder" label="Folder">
+                  <Input
+                    id="connection-folder"
+                    value={profile.folder ?? ""}
+                    onChange={(event) => field("folder", event.target.value)}
+                  />
+                </Field>
+              </div>
+            </details>
+          </div>
+          <div className="connection-rules">
+            <div role="radiogroup" aria-labelledby="connection-env-label">
+              <p id="connection-env-label" className="connection-label">
+                Environment <small>colors the bar where you run</small>
+              </p>
+              <div className="connection-environments">
+                {environments.map((item) => (
+                  <label key={item.value} data-env={item.value}>
+                    <input
+                      type="radio"
+                      className="sr-only"
+                      name="connection-env"
+                      value={item.value}
+                      checked={profile.env === item.value}
+                      onChange={() => restrict({ env: item.value })}
+                    />
+                    <span>
+                      <strong>{item.label}</strong>
+                      <small>{item.note}</small>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="connection-read-only">
+              <label htmlFor="connection-read-only">
+                <strong>Read-only</strong>
+                <small>Rejects writes from the editor and from agents.</small>
+              </label>
+              <Switch
+                id="connection-read-only"
+                checked={profile.readOnly}
+                disabled={busy}
+                onCheckedChange={(readOnly) => restrict({ readOnly })}
+              />
+            </div>
+            <div>
+              <p className="connection-label">
+                Agent access <small>through MCP</small>
+              </p>
+              <Segmented
+                name="connection-agent"
+                aria-label="Agent access"
+                value={profile.agentAccess}
+                onValueChange={(agentAccess) => field("agentAccess", agentAccess)}
+                items={[
+                  { value: "none", label: "Disabled" },
+                  { value: "read", label: "Read" },
+                  {
+                    value: "write",
+                    label: "Read and write",
+                    disabled: profile.env === "prod" || profile.readOnly,
+                  },
+                ]}
+              />
+              {profile.env === "prod" ? (
+                <small className="connection-note">Production never allows agent writes.</small>
+              ) : profile.readOnly ? (
+                <small className="connection-note">
+                  Read-only connections never allow agent writes.
+                </small>
+              ) : (
+                profile.agentAccess === "write" && (
+                  <Label className="connection-check">
+                    <input
+                      type="checkbox"
+                      checked={profile.allowAgentDdl}
+                      onChange={(event) => field("allowAgentDdl", event.target.checked)}
+                    />
+                    Allow agents to change the schema (DDL)
+                  </Label>
+                )
+              )}
+            </div>
           </div>
         </fieldset>
-        {feedback && (
-          <p className="dialog-feedback" role={feedback.error ? "alert" : "status"}>
-            {feedback.text}
-          </p>
-        )}
-        {footer === "dialog" ? (
-          <DialogFooter>{actions}</DialogFooter>
-        ) : (
-          <div className="connection-inline-footer">{actions}</div>
-        )}
+        <DialogFooter className="connection-footer" data-footer={footer}>
+          {feedback && (
+            <p
+              className="connection-feedback"
+              data-error={feedback.error || undefined}
+              role={feedback.error ? "alert" : "status"}
+            >
+              {!feedback.error && <Check aria-hidden="true" />}
+              <span>{feedback.text}</span>
+            </p>
+          )}
+          {actions}
+        </DialogFooter>
       </form>
       {confirmSave && (
         <Confirmation
@@ -701,8 +799,20 @@ export function ConnectionDialog({
     >
       <DialogContent className="connection-dialog" showCloseButton={!busy}>
         <DialogHeader>
-          <DialogTitle>{initial.id ? "Edit connection" : "New connection"}</DialogTitle>
-          <DialogDescription>Configure a database connection.</DialogDescription>
+          <DialogTitle>
+            {initial.id ? (
+              <>
+                Edit <em>{initial.name}</em>
+              </>
+            ) : (
+              <>
+                New <em>connection</em>
+              </>
+            )}
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            Where the database is, how to sign in and what may run on it.
+          </DialogDescription>
         </DialogHeader>
         <ConnectionForm
           initial={initial}
@@ -747,7 +857,9 @@ export function PasswordDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Connect to {name}</DialogTitle>
+          <DialogTitle>
+            Connect to <em>{name}</em>
+          </DialogTitle>
           <DialogDescription>
             {saveToKeychain
               ? "Enter the database password to connect and save it in the OS keychain."
@@ -755,7 +867,7 @@ export function PasswordDialog({
           </DialogDescription>
         </DialogHeader>
         <form
-          className="connection-form"
+          className="password-form"
           onSubmit={(event) => {
             event.preventDefault();
             onSubmit(password, canSave && saveToKeychain);
@@ -772,7 +884,7 @@ export function PasswordDialog({
             />
           </Field>
           {canSave && (
-            <Label className="read-only-field">
+            <Label className="connection-check">
               <input
                 type="checkbox"
                 checked={saveToKeychain}
@@ -795,13 +907,17 @@ export function Confirmation({
   description,
   action,
   sql,
+  kind,
+  env,
   onCancel,
   onConfirm,
 }: {
-  title: string;
+  title: ReactNode;
   description: string;
   action: string;
   sql?: string;
+  kind?: Connection["kind"];
+  env?: Connection["env"];
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -812,12 +928,16 @@ export function Confirmation({
         if (!open) onCancel();
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent data-tone={env} className={sql ? "confirmation-wide" : undefined}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
-        {sql && <pre className="confirmation-sql">{sql}</pre>}
+        {sql && (
+          <pre className="confirmation-sql" tabIndex={0}>
+            <SqlText sql={sql} kind={kind} />
+          </pre>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={onConfirm}>

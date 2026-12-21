@@ -1,9 +1,7 @@
 import {
-  Activity,
   ArrowUpRight,
   Bot,
   Check,
-  ChevronRight,
   Copy,
   Pencil,
   Pin,
@@ -15,12 +13,12 @@ import {
   User,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { DatabaseIcon } from "@/components/database-icon";
-import { Badge } from "@/components/ui/badge";
+import { SqlText } from "@/components/sql-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import type { AuditEntry, Connection, HistoryItem, SavedQueryItem } from "@/ipc/bindings/protocol";
 import { dispatch, errorMessage } from "@/ipc/client";
 
@@ -31,7 +29,6 @@ const CREDENTIAL_OMITTED_MARKER = "-- Credential statement omitted";
 const MAX_SUGGESTED_TITLE_LENGTH = 60;
 
 export type ActivitySidebarTab = "activity" | "pinned";
-export type ActivityScope = "all" | "connection";
 export type ActivityActorFilter = "all" | "user" | "agent";
 export type ActivityActor = "user" | "cli" | "agent";
 
@@ -104,6 +101,28 @@ export function formatHistoryTime(timestampMs: number, nowMs = Date.now()): stri
     month: "short",
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+/** Heading of the group an entry falls in. */
+export function formatDay(timestampMs: number, nowMs = Date.now()): string {
+  const day = new Date(timestampMs);
+  const today = new Date(nowMs);
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (day.toDateString() === today.toDateString()) return "Today";
+  if (day.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return day.toLocaleDateString(undefined, {
+    month: "long",
+    day: "numeric",
+    ...(day.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
+  });
+}
+
+function formatClock(timestampMs: number): string {
+  return new Date(timestampMs).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
   });
 }
 
@@ -198,32 +217,187 @@ export function buildActivityFeed(
   return entries;
 }
 
-function ActorChip({ actor, clientName }: { actor: ActivityActor; clientName?: string | null }) {
-  if (actor === "agent") {
-    return (
-      <span
-        className="activity-actor-chip"
-        data-actor="agent"
-        title={clientName ? `Agent: ${clientName}` : "Executed by an MCP agent"}
-      >
-        <Bot aria-hidden="true" />
-        <span>Agent</span>
-      </span>
-    );
+const actorIcons = { user: User, cli: Terminal, agent: Bot };
+
+interface ActivityEntryView {
+  who: string;
+  tool?: string;
+  sql: string | null;
+  connection?: Connection;
+  /** Why the statement did not go through. */
+  problem?: string;
+  /** Where it ran, how much it returned and how long it took. */
+  summary: string;
+}
+
+/** What one feed entry says, whether it comes from the history or from the agent audit. */
+export function describeActivity(
+  entry: ActivityFeedEntry,
+  connection: Connection | undefined,
+): ActivityEntryView {
+  const parts: string[] = [];
+  if (entry.kind === "query") {
+    const { item } = entry;
+    const took = formatDuration(item.durationMs);
+    if (connection) parts.push(connection.name);
+    if (item.status === "ok")
+      parts.push(`${item.rows.toLocaleString()} ${item.rows === 1 ? "row" : "rows"}`, took);
+    else if (item.status === "error") parts.push(`failed in ${took}`);
+    else parts.push(`${item.status} after ${took}`);
+    return {
+      who: { user: "You", cli: "Strata CLI", agent: "Agent" }[entry.actor],
+      sql: item.sql,
+      connection,
+      problem: item.error ?? undefined,
+      summary: parts.join(", "),
+    };
   }
-  if (actor === "cli") {
-    return (
-      <span className="activity-actor-chip" data-actor="cli" title="Executed via Strata CLI">
-        <Terminal aria-hidden="true" />
-        <span>CLI</span>
-      </span>
-    );
-  }
+  const { item } = entry;
+  if (item.connectionName && item.connectionName !== "—") parts.push(item.connectionName);
+  if (item.decision === "pending" || item.decision === "cancelled") parts.push(item.decision);
+  if (item.rows !== null)
+    parts.push(`${item.rows.toLocaleString()} ${item.rows === 1 ? "row" : "rows"}`);
+  if (item.durationMs !== null) parts.push(formatDuration(item.durationMs));
+  const reason = item.reason ?? undefined;
+  return {
+    who: item.clientName || "MCP client",
+    tool: item.tool,
+    sql: item.sql,
+    connection,
+    problem:
+      item.decision === "denied"
+        ? `Denied. ${reason ?? ""}`.trim()
+        : item.decision === "error"
+          ? (reason ?? "Failed")
+          : undefined,
+    summary: parts.join(", "),
+  };
+}
+
+function SqlPreview({
+  sql,
+  kind,
+  expanded,
+  onToggle,
+}: {
+  sql: string;
+  kind?: Connection["kind"];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   return (
-    <span className="activity-actor-chip" data-actor="user" title="Executed by you">
-      <User aria-hidden="true" />
-      <span>You</span>
-    </span>
+    <button
+      type="button"
+      className="activity-sql"
+      data-expanded={expanded}
+      title={expanded ? "Show less" : "Show the full SQL"}
+      onClick={onToggle}
+    >
+      <SqlText sql={sql} kind={kind} />
+    </button>
+  );
+}
+
+/** Title and, when the SQL can change too, the statement of a pinned query. */
+function PinForm({
+  label,
+  title,
+  sql,
+  error,
+  saving,
+  submitLabel = "Save pin",
+  onTitle,
+  onSql,
+  onSubmit,
+  onCancel,
+}: {
+  label: string;
+  title: string;
+  sql?: string;
+  error: string;
+  saving: boolean;
+  submitLabel?: string;
+  onTitle: (value: string) => void;
+  onSql?: (value: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <form
+      className="activity-pin-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+    >
+      <Input
+        autoFocus
+        aria-label={`${label} title`}
+        placeholder="Query title"
+        maxLength={120}
+        value={title}
+        onChange={(event) => onTitle(event.target.value)}
+      />
+      {onSql && (
+        <textarea
+          aria-label={`${label} SQL`}
+          placeholder="SELECT * FROM …"
+          rows={4}
+          value={sql}
+          onChange={(event) => onSql(event.target.value)}
+        />
+      )}
+      {error && (
+        <p className="activity-problem" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="activity-pin-form-actions">
+        <Button type="submit" disabled={saving}>
+          {submitLabel}
+        </Button>
+        <Button type="button" variant="ghost" disabled={saving} onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function ActionButton({
+  label,
+  title,
+  disabled,
+  pressed,
+  onClick,
+  children,
+}: {
+  label: string;
+  title: string;
+  disabled?: boolean;
+  pressed?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Button
+      type="button"
+      size="icon-xs"
+      variant="ghost"
+      aria-label={label}
+      aria-pressed={pressed}
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </Button>
   );
 }
 
@@ -244,7 +418,7 @@ export function ActivitySidebar({
 }: ActivitySidebarProps) {
   const [activeTab, setActiveTab] = useState<ActivitySidebarTab>("activity");
   const [actorFilter, setActorFilter] = useState<ActivityActorFilter>("all");
-  const [scope, setScope] = useState<ActivityScope>("all");
+  const [connectionFilter, setConnectionFilter] = useState("");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
 
@@ -290,11 +464,6 @@ export function ActivitySidebar({
   const savedRequestId = useRef(0);
 
   const activeConnectionId = activeConnection?.id ?? null;
-  const effectiveScope: ActivityScope = activeConnectionId ? scope : "all";
-  const filterConnectionId = effectiveScope === "connection" ? activeConnectionId : null;
-  const filterConnectionName =
-    effectiveScope === "connection" ? (activeConnection?.name ?? null) : null;
-
   const profileById = useMemo(() => {
     const map = new Map<string, Connection>();
     for (const profile of profiles) {
@@ -302,6 +471,11 @@ export function ActivitySidebar({
     }
     return map;
   }, [profiles]);
+
+  // A deleted connection stops filtering instead of leaving an empty list behind.
+  const filterConnection = profileById.get(connectionFilter);
+  const filterConnectionId = filterConnection?.id ?? null;
+  const filterConnectionName = filterConnection?.name ?? null;
 
   const profileByName = useMemo(() => {
     const map = new Map<string, Connection>();
@@ -319,17 +493,6 @@ export function ActivitySidebar({
     return set;
   }, [savedItems]);
 
-  const filteredAuditEntries = useMemo(
-    () =>
-      auditEntries.filter((entry) =>
-        matchesAuditFilter(entry, {
-          connectionName: filterConnectionName,
-          search: debouncedSearch,
-        }),
-      ),
-    [auditEntries, debouncedSearch, filterConnectionName],
-  );
-
   const feed = useMemo(
     () =>
       buildActivityFeed(historyItems, auditEntries, {
@@ -339,18 +502,6 @@ export function ActivitySidebar({
       }),
     [actorFilter, auditEntries, debouncedSearch, filterConnectionName, historyItems],
   );
-
-  const mcpHistoryCount = useMemo(
-    () => historyItems.filter((item) => resolveHistoryActor(item.source) === "agent").length,
-    [historyItems],
-  );
-
-  const activityBadgeCount =
-    actorFilter === "agent"
-      ? filteredAuditEntries.length + mcpHistoryCount
-      : actorFilter === "user"
-        ? Math.max(0, historyTotal - mcpHistoryCount)
-        : historyTotal + filteredAuditEntries.length;
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 150);
@@ -634,7 +785,6 @@ export function ActivitySidebar({
     }
   }
 
-  const showScopeToggle = Boolean(activeConnectionId && profiles.length > 1);
   const activityLoading =
     (actorFilter !== "agent" && historyLoading) || (actorFilter !== "user" && auditLoading);
   const activityError =
@@ -644,61 +794,50 @@ export function ActivitySidebar({
         ? historyError
         : historyError || auditError;
 
+  let lastDay = "";
+
   return (
-    <aside className="explorer history-sidebar activity-sidebar" aria-label="Activity">
-      <div className="sidebar-heading activity-sidebar-heading">
+    <aside className="activity-sidebar" aria-label="Activity">
+      <header className="activity-heading">
         <h2>Activity</h2>
-        <div className="sidebar-heading-actions">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            title="Collapse activity"
-            aria-label="Collapse activity"
-            className="activity-collapse-button"
-            onClick={onCollapse}
-          >
-            <ChevronRight />
-          </Button>
-        </div>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          title="Close activity"
+          aria-label="Close activity"
+          onClick={onCollapse}
+        >
+          <X />
+        </Button>
+      </header>
+      <div className="underline-tabs" role="tablist" aria-label="Activity views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "activity"}
+          onClick={() => setActiveTab("activity")}
+        >
+          History
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "pinned"}
+          onClick={() => setActiveTab("pinned")}
+        >
+          Pinned queries
+        </button>
       </div>
 
-      <div className="history-sidebar-controls">
-        <div className="history-tabs" role="tablist" aria-label="Activity views">
-          <button
-            type="button"
-            role="tab"
-            className="history-tab"
-            aria-selected={activeTab === "activity"}
-            onClick={() => setActiveTab("activity")}
-          >
-            <Activity aria-hidden="true" />
-            <span>Activity</span>
-            {activityBadgeCount > 0 && (
-              <span className="history-tab-count">{activityBadgeCount.toLocaleString()}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="history-tab"
-            aria-selected={activeTab === "pinned"}
-            onClick={() => setActiveTab("pinned")}
-          >
-            <Pin aria-hidden="true" />
-            <span>Pinned</span>
-            {savedItems.length > 0 && (
-              <span className="history-tab-count">{savedItems.length.toLocaleString()}</span>
-            )}
-          </button>
-        </div>
-
-        <div className="history-search-row">
-          <Search className="history-search-icon" aria-hidden="true" />
+      <div className="activity-filters">
+        <div className="activity-search">
+          <Search aria-hidden="true" />
           <Input
             ref={searchInputRef}
-            className="history-search-input"
             aria-label={activeTab === "activity" ? "Search activity" : "Search pinned queries"}
-            placeholder={activeTab === "activity" ? "Filter SQL or agent calls…" : "Filter pinned…"}
+            placeholder={
+              activeTab === "activity" ? "Filter SQL or agent calls" : "Filter pinned queries"
+            }
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
@@ -709,687 +848,311 @@ export function ActivitySidebar({
             }}
           />
           {search && (
-            <button
-              type="button"
-              className="history-search-clear"
+            <Button
+              size="icon-xs"
+              variant="ghost"
               aria-label="Clear filter"
               onClick={() => setSearch("")}
             >
               <X />
-            </button>
+            </Button>
           )}
         </div>
-
-        {activeTab === "activity" && (
-          <div className="activity-actor-row" role="group" aria-label="Activity source filter">
-            <button
-              type="button"
-              className="history-scope-pill"
-              aria-pressed={actorFilter === "all"}
-              onClick={() => setActorFilter("all")}
-            >
-              <span>All</span>
-            </button>
-            <button
-              type="button"
-              className="history-scope-pill"
-              aria-pressed={actorFilter === "user"}
-              onClick={() => setActorFilter("user")}
-            >
-              <User aria-hidden="true" />
-              <span>You</span>
-            </button>
-            <button
-              type="button"
-              className="history-scope-pill"
-              aria-pressed={actorFilter === "agent"}
-              onClick={() => setActorFilter("agent")}
-            >
-              <Bot aria-hidden="true" />
-              <span>Agent</span>
-            </button>
-          </div>
-        )}
-
-        {showScopeToggle && (
-          <div className="history-scope-row" role="group" aria-label="Connection filter">
-            <button
-              type="button"
-              className="history-scope-pill"
-              aria-pressed={effectiveScope === "all"}
-              onClick={() => setScope("all")}
-            >
-              <span>All connections</span>
-            </button>
-            <button
-              type="button"
-              className="history-scope-pill"
-              aria-pressed={effectiveScope === "connection"}
-              title={activeConnection?.name}
-              onClick={() => setScope("connection")}
-            >
-              {activeConnection && <DatabaseIcon kind={activeConnection.kind} />}
-              <span>{activeConnection?.name ?? "Current"}</span>
-            </button>
-          </div>
-        )}
-
-        {activeTab === "pinned" && !creatingSaved && (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            className="history-pin-new"
-            onClick={startCreateSaved}
-          >
-            <Plus /> Pin query
-          </Button>
-        )}
+        <div className="activity-filter-row">
+          {activeTab === "activity" ? (
+            <div className="activity-actors" role="group" aria-label="Activity source filter">
+              {(
+                [
+                  ["all", "All"],
+                  ["user", "You"],
+                  ["agent", "Agents"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={actorFilter === value}
+                  onClick={() => setActorFilter(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <Button variant="link" size="text" disabled={creatingSaved} onClick={startCreateSaved}>
+              <Plus /> Pin a query
+            </Button>
+          )}
+          {profiles.length > 1 && (
+            <Select
+              className="bar-select"
+              aria-label="Connection filter"
+              size="sm"
+              value={filterConnectionId ?? ""}
+              onValueChange={setConnectionFilter}
+              items={[
+                { value: "", label: "All connections" },
+                ...profiles.flatMap((profile) =>
+                  profile.id ? [{ value: profile.id, label: profile.name }] : [],
+                ),
+              ]}
+            />
+          )}
+        </div>
       </div>
 
       <div
-        className="history-list"
+        className="activity-list"
         role="tabpanel"
-        aria-label={activeTab === "activity" ? "Activity" : "Pinned"}
+        aria-label={activeTab === "activity" ? "History" : "Pinned queries"}
       >
         {activeTab === "activity" ? (
           <>
             {activityError && (
-              <p className="history-empty" role="alert">
+              <p className="activity-empty" role="alert">
                 {activityError}
               </p>
             )}
             {!activityError && !activityLoading && feed.length === 0 && (
-              <p className="history-empty">
+              <p className="activity-empty">
                 {debouncedSearch
-                  ? "No matching activity."
+                  ? "Nothing matches this filter."
                   : actorFilter === "agent"
-                    ? "No agent activity recorded yet."
+                    ? "No agent has used Strata yet. Settings, Agent & MCP has the configuration to connect one."
                     : actorFilter === "user"
-                      ? "Run a query to build your activity."
-                      : "Run a query or connect an agent to see activity here."}
+                      ? "Statements you run appear here."
+                      : "Statements you run and agent calls appear here."}
               </p>
             )}
             {feed.map((entry) => {
-              if (entry.kind === "query") {
-                const { item, key, actor } = entry;
-                const expanded = expandedKeys.has(key);
-                const copied = copiedKey === key;
-                const omitted = isCredentialOmittedSql(item.sql);
-                const alreadyPinned = pinnedSqlSet.has(item.sql.trim());
-                const isPinning = pinningTarget?.key === key;
-                const connection = profileById.get(item.connectionId);
-                const runDisabled = busy || omitted || (!canRun && !connection);
-                return (
-                  <article key={key} className="history-card" data-actor={actor}>
-                    <div className="history-card-header">
-                      <span
-                        className="history-status-dot"
-                        data-status={item.status}
-                        title={`Status: ${item.status}`}
-                      />
-                      <ActorChip actor={actor} />
-                      <time
-                        className="history-time"
-                        title={new Date(item.startedAt).toLocaleString()}
-                      >
-                        {formatHistoryTime(item.startedAt)}
-                      </time>
-                      <div className="history-card-actions">
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={runDisabled}
-                          title={
-                            omitted
-                              ? "Credential statements are not stored in history"
-                              : busy
-                                ? "Wait for the running query to finish"
-                                : "Run in new result tab"
-                          }
-                          aria-label="Run query in new result tab"
-                          onClick={() =>
-                            onRun(item.sql, { connectionId: item.connectionId || null })
-                          }
-                        >
-                          <Play />
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={omitted}
-                          title={copied ? "Copied" : "Copy SQL"}
-                          aria-label="Copy SQL"
-                          onClick={() => void handleCopy(key, item.sql, "query SQL")}
-                        >
-                          {copied ? <Check /> : <Copy />}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={omitted}
-                          data-pinned={alreadyPinned || isPinning}
-                          title={alreadyPinned ? "Pinned (click to save another)" : "Pin query"}
-                          aria-label="Pin query"
-                          onClick={() =>
-                            isPinning
-                              ? cancelPin()
-                              : startPin({
-                                  key,
-                                  sql: item.sql,
-                                  connectionId: item.connectionId || null,
-                                })
-                          }
-                        >
-                          <Pin />
-                        </Button>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      className="history-sql-preview"
-                      data-expanded={expanded}
-                      title={expanded ? "Click to collapse" : "Click to expand full SQL"}
-                      onClick={() => toggleExpanded(key)}
-                    >
-                      <code>{item.sql}</code>
-                    </button>
-
-                    <div className="history-card-meta">
-                      <span>{formatDuration(item.durationMs)}</span>
-                      <span>{item.rows.toLocaleString()} rows</span>
-                      {effectiveScope === "all" && connection && (
-                        <span className="history-card-conn" title={connection.name}>
-                          <DatabaseIcon kind={connection.kind} />
-                          <span>{connection.name}</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {isPinning && pinningTarget && (
-                      <form
-                        className="history-inline-form"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void submitPin(pinningTarget);
-                        }}
-                      >
-                        <Input
-                          autoFocus
-                          aria-label="Pinned query title"
-                          placeholder="Query title"
-                          maxLength={120}
-                          value={pinTitle}
-                          onChange={(event) => {
-                            setPinTitle(event.target.value);
-                            if (pinError) setPinError("");
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === "Escape") {
-                              event.stopPropagation();
-                              cancelPin();
-                            }
-                          }}
-                        />
-                        {pinError && (
-                          <p className="history-form-error" role="alert">
-                            {pinError}
-                          </p>
-                        )}
-                        <div className="history-inline-form-actions">
-                          <Button type="submit" size="xs" disabled={pinSaving}>
-                            Save pin
-                          </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            disabled={pinSaving}
-                            onClick={cancelPin}
-                          >
-                            Cancel
-                          </Button>
-                        </div>
-                      </form>
-                    )}
-                  </article>
-                );
-              }
-
-              const { item, key } = entry;
-              const sql = item.sql;
-              const hasSql = Boolean(sql);
-              const omitted = sql ? isCredentialOmittedSql(sql) : false;
-              const expanded = expandedKeys.has(key);
-              const copied = copiedKey === key;
-              const alreadyPinned = sql ? pinnedSqlSet.has(sql.trim()) : false;
+              const { key, actor, timestamp } = entry;
+              const connection =
+                entry.kind === "query"
+                  ? profileById.get(entry.item.connectionId)
+                  : profileByName.get(entry.item.connectionName);
+              const { who, tool, sql, problem, summary } = describeActivity(entry, connection);
+              const ActorIcon = actorIcons[actor];
+              const omitted = !!sql && isCredentialOmittedSql(sql);
               const isPinning = pinningTarget?.key === key;
-              const connection = profileByName.get(item.connectionName);
-              const runDisabled = !hasSql || busy || omitted || (!canRun && !connection);
-              const clientLabel = item.clientName || "MCP client";
-              const showConnectionName =
-                effectiveScope === "all" && item.connectionName && item.connectionName !== "—";
+              const day = formatDay(timestamp);
+              const newDay = day !== lastDay;
+              lastDay = day;
               return (
-                <article key={key} className="history-card" data-actor="agent">
-                  <div className="history-card-header">
-                    <span
-                      className="history-status-dot"
-                      data-status={auditStatusTone(item.decision)}
-                      title={`Decision: ${item.decision}`}
-                    />
-                    <ActorChip actor="agent" clientName={clientLabel} />
-                    <time className="history-time" title={new Date(item.ts).toLocaleString()}>
-                      {formatHistoryTime(item.ts)}
+                <div key={key}>
+                  {newDay && <h3 className="activity-day">{day}</h3>}
+                  <article className="activity-entry" data-problem={problem ? "true" : undefined}>
+                    <time
+                      dateTime={new Date(timestamp).toISOString()}
+                      title={new Date(timestamp).toLocaleString()}
+                    >
+                      {formatClock(timestamp)}
                     </time>
-                    {hasSql && sql && (
-                      <div className="history-card-actions">
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={runDisabled}
-                          title={
-                            omitted
-                              ? "Credential statements are not stored in activity"
-                              : busy
-                                ? "Wait for the running query to finish"
-                                : "Run in new result tab"
-                          }
-                          aria-label="Run agent query in new result tab"
-                          onClick={() => onRun(sql, { connectionId: connection?.id ?? null })}
-                        >
-                          <Play />
-                        </Button>
-                        {connection?.id && !omitted && (
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            title="Open SQL in editor tab"
-                            aria-label="Open SQL in editor tab"
-                            onClick={() => onOpenSql(connection.id!, connection.database, sql)}
-                          >
-                            <ArrowUpRight />
-                          </Button>
+                    <div>
+                      <div className="activity-who">
+                        <ActorIcon aria-hidden="true" />
+                        <strong title={who}>{who}</strong>
+                        {tool && <span>{tool}</span>}
+                        {sql && !omitted && (
+                          <div className="activity-actions">
+                            <ActionButton
+                              label="Run in new result tab"
+                              title={
+                                busy
+                                  ? "Wait for the running query to finish"
+                                  : "Run in new result tab"
+                              }
+                              disabled={busy || (!canRun && !connection)}
+                              onClick={() => onRun(sql, { connectionId: connection?.id ?? null })}
+                            >
+                              <Play />
+                            </ActionButton>
+                            {connection?.id && (
+                              <ActionButton
+                                label="Open in editor"
+                                title="Open in editor"
+                                onClick={() => onOpenSql(connection.id!, connection.database, sql)}
+                              >
+                                <ArrowUpRight />
+                              </ActionButton>
+                            )}
+                            <ActionButton
+                              label="Copy SQL"
+                              title={copiedKey === key ? "Copied" : "Copy SQL"}
+                              onClick={() => void handleCopy(key, sql, "query SQL")}
+                            >
+                              {copiedKey === key ? <Check /> : <Copy />}
+                            </ActionButton>
+                            <ActionButton
+                              label="Pin query"
+                              title={pinnedSqlSet.has(sql.trim()) ? "Pinned" : "Pin query"}
+                              pressed={isPinning || pinnedSqlSet.has(sql.trim())}
+                              onClick={() =>
+                                isPinning
+                                  ? cancelPin()
+                                  : startPin({ key, sql, connectionId: connection?.id ?? null })
+                              }
+                            >
+                              <Pin />
+                            </ActionButton>
+                          </div>
                         )}
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={omitted}
-                          title={copied ? "Copied" : "Copy SQL"}
-                          aria-label="Copy SQL"
-                          onClick={() => void handleCopy(key, sql, "query SQL")}
-                        >
-                          {copied ? <Check /> : <Copy />}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          disabled={omitted}
-                          data-pinned={alreadyPinned || isPinning}
-                          title={alreadyPinned ? "Pinned (click to save another)" : "Pin query"}
-                          aria-label="Pin query"
-                          onClick={() =>
-                            isPinning
-                              ? cancelPin()
-                              : startPin({
-                                  key,
-                                  sql,
-                                  connectionId: connection?.id ?? null,
-                                })
-                          }
-                        >
-                          <Pin />
-                        </Button>
                       </div>
-                    )}
-                  </div>
-
-                  <div className="activity-agent-row">
-                    <code className="activity-tool-name">{item.tool}</code>
-                    <Badge
-                      variant="outline"
-                      className="activity-decision-badge"
-                      data-decision={item.decision}
-                    >
-                      {item.decision}
-                    </Badge>
-                    <span className="activity-client-name" title={clientLabel}>
-                      {clientLabel}
-                    </span>
-                  </div>
-
-                  {sql && (
-                    <button
-                      type="button"
-                      className="history-sql-preview"
-                      data-expanded={expanded}
-                      title={expanded ? "Click to collapse" : "Click to expand full SQL"}
-                      onClick={() => toggleExpanded(key)}
-                    >
-                      <code>{sql}</code>
-                    </button>
-                  )}
-
-                  {item.reason && <p className="activity-reason">{item.reason}</p>}
-
-                  {(item.durationMs !== null || item.rows !== null || showConnectionName) && (
-                    <div className="history-card-meta">
-                      {item.durationMs !== null && <span>{formatDuration(item.durationMs)}</span>}
-                      {item.rows !== null && <span>{item.rows.toLocaleString()} rows</span>}
-                      {showConnectionName && (
-                        <span className="history-card-conn" title={item.connectionName}>
-                          {connection && <DatabaseIcon kind={connection.kind} />}
-                          <span>{item.connectionName}</span>
-                        </span>
+                      {sql && (
+                        <SqlPreview
+                          sql={sql}
+                          kind={connection?.kind}
+                          expanded={expandedKeys.has(key)}
+                          onToggle={() => toggleExpanded(key)}
+                        />
+                      )}
+                      {problem && <p className="activity-problem">{problem}</p>}
+                      {summary && <p className="activity-summary">{summary}</p>}
+                      {isPinning && pinningTarget && (
+                        <PinForm
+                          label="Pinned query"
+                          title={pinTitle}
+                          error={pinError}
+                          saving={pinSaving}
+                          onTitle={(value) => {
+                            setPinTitle(value);
+                            setPinError("");
+                          }}
+                          onSubmit={() => void submitPin(pinningTarget)}
+                          onCancel={cancelPin}
+                        />
                       )}
                     </div>
-                  )}
-
-                  {isPinning && pinningTarget && (
-                    <form
-                      className="history-inline-form"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void submitPin(pinningTarget);
-                      }}
-                    >
-                      <Input
-                        autoFocus
-                        aria-label="Pinned query title"
-                        placeholder="Query title"
-                        maxLength={120}
-                        value={pinTitle}
-                        onChange={(event) => {
-                          setPinTitle(event.target.value);
-                          if (pinError) setPinError("");
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape") {
-                            event.stopPropagation();
-                            cancelPin();
-                          }
-                        }}
-                      />
-                      {pinError && (
-                        <p className="history-form-error" role="alert">
-                          {pinError}
-                        </p>
-                      )}
-                      <div className="history-inline-form-actions">
-                        <Button type="submit" size="xs" disabled={pinSaving}>
-                          Save pin
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          disabled={pinSaving}
-                          onClick={cancelPin}
-                        >
-                          Cancel
-                        </Button>
-                      </div>
-                    </form>
-                  )}
-                </article>
+                  </article>
+                </div>
               );
             })}
             {historyHasMore && actorFilter !== "agent" && (
-              <div className="history-load-more">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={historyLoadingMore}
-                  onClick={loadMoreHistory}
-                >
-                  {historyLoadingMore
-                    ? "Loading…"
-                    : `Load more (${historyItems.length.toLocaleString()} of ${historyTotal.toLocaleString()})`}
-                </Button>
-              </div>
+              <Button
+                type="button"
+                variant="link"
+                size="text"
+                className="activity-more"
+                disabled={historyLoadingMore}
+                onClick={loadMoreHistory}
+              >
+                {historyLoadingMore
+                  ? "Loading"
+                  : `Load more (${historyItems.length.toLocaleString()} of ${historyTotal.toLocaleString()})`}
+              </Button>
             )}
           </>
         ) : (
           <>
             {creatingSaved && (
-              <form
-                className="history-card history-inline-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void submitCreateSaved();
+              <PinForm
+                label="New pinned query"
+                title={newSavedTitle}
+                sql={newSavedSql}
+                error={newSavedError}
+                saving={newSavedSaving}
+                onTitle={(value) => {
+                  setNewSavedTitle(value);
+                  setNewSavedError("");
                 }}
-              >
-                <Input
-                  autoFocus
-                  aria-label="New pinned query title"
-                  placeholder="Query title"
-                  maxLength={120}
-                  value={newSavedTitle}
-                  onChange={(event) => {
-                    setNewSavedTitle(event.target.value);
-                    if (newSavedError) setNewSavedError("");
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.stopPropagation();
-                      cancelCreateSaved();
-                    }
-                  }}
-                />
-                <textarea
-                  className="history-sql-textarea"
-                  aria-label="New pinned query SQL"
-                  placeholder="SELECT * FROM …"
-                  rows={4}
-                  value={newSavedSql}
-                  onChange={(event) => {
-                    setNewSavedSql(event.target.value);
-                    if (newSavedError) setNewSavedError("");
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.stopPropagation();
-                      cancelCreateSaved();
-                    }
-                  }}
-                />
-                {newSavedError && (
-                  <p className="history-form-error" role="alert">
-                    {newSavedError}
-                  </p>
-                )}
-                <div className="history-inline-form-actions">
-                  <Button type="submit" size="xs" disabled={newSavedSaving}>
-                    Save pin
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={newSavedSaving}
-                    onClick={cancelCreateSaved}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </form>
+                onSql={(value) => {
+                  setNewSavedSql(value);
+                  setNewSavedError("");
+                }}
+                onSubmit={() => void submitCreateSaved()}
+                onCancel={cancelCreateSaved}
+              />
             )}
             {savedError && (
-              <p className="history-empty" role="alert">
+              <p className="activity-empty" role="alert">
                 {savedError}
               </p>
             )}
             {!savedError && !savedLoading && savedItems.length === 0 && !creatingSaved && (
-              <p className="history-empty">
+              <p className="activity-empty">
                 {debouncedSearch
-                  ? "No matching pinned queries."
-                  : "Pin queries from Activity or save one here for quick reuse."}
+                  ? "No pinned query matches this filter."
+                  : "Pin a query from the history, or write one here, to keep it at hand."}
               </p>
             )}
             {savedItems.map((item) => {
               const key = `saved-${item.id}`;
-              const expanded = expandedKeys.has(key);
-              const copied = copiedKey === key;
-              const editing = editingSavedId === item.id;
               const connection = item.connectionId ? profileById.get(item.connectionId) : undefined;
-              const runDisabled = busy || (!canRun && !connection);
+              if (editingSavedId === item.id)
+                return (
+                  <PinForm
+                    key={key}
+                    label="Edit pinned query"
+                    title={editTitle}
+                    sql={editSql}
+                    error={editError}
+                    saving={editSaving}
+                    submitLabel="Save"
+                    onTitle={(value) => {
+                      setEditTitle(value);
+                      setEditError("");
+                    }}
+                    onSql={(value) => {
+                      setEditSql(value);
+                      setEditError("");
+                    }}
+                    onSubmit={() => void submitEditSaved(item)}
+                    onCancel={cancelEditSaved}
+                  />
+                );
               return (
-                <article key={key} className="history-card">
-                  {editing ? (
-                    <form
-                      className="history-inline-form"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void submitEditSaved(item);
-                      }}
-                    >
-                      <Input
-                        autoFocus
-                        aria-label="Edit pinned query title"
-                        placeholder="Query title"
-                        maxLength={120}
-                        value={editTitle}
-                        onChange={(event) => {
-                          setEditTitle(event.target.value);
-                          if (editError) setEditError("");
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape") {
-                            event.stopPropagation();
-                            cancelEditSaved();
-                          }
-                        }}
-                      />
-                      <textarea
-                        className="history-sql-textarea"
-                        aria-label="Edit pinned query SQL"
-                        rows={4}
-                        value={editSql}
-                        onChange={(event) => {
-                          setEditSql(event.target.value);
-                          if (editError) setEditError("");
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "Escape") {
-                            event.stopPropagation();
-                            cancelEditSaved();
-                          }
-                        }}
-                      />
-                      {editError && (
-                        <p className="history-form-error" role="alert">
-                          {editError}
-                        </p>
-                      )}
-                      <div className="history-inline-form-actions">
-                        <Button type="submit" size="xs" disabled={editSaving}>
-                          Save
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          disabled={editSaving}
-                          onClick={cancelEditSaved}
-                        >
-                          Cancel
-                        </Button>
-                      </div>
-                    </form>
-                  ) : (
-                    <>
-                      <div className="history-card-header">
-                        <strong className="history-pinned-title" title={item.title}>
-                          {item.title}
-                        </strong>
-                        <div className="history-card-actions">
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            disabled={runDisabled}
-                            title={
-                              busy
-                                ? "Wait for the running query to finish"
-                                : "Run in new result tab"
-                            }
-                            aria-label={`Run ${item.title} in new result tab`}
-                            onClick={() =>
-                              onRun(item.sql, {
-                                title: item.title,
-                                connectionId: item.connectionId,
-                              })
-                            }
-                          >
-                            <Play />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            title={copied ? "Copied" : "Copy SQL"}
-                            aria-label={`Copy ${item.title}`}
-                            onClick={() => void handleCopy(key, item.sql, `"${item.title}"`)}
-                          >
-                            {copied ? <Check /> : <Copy />}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            title="Edit pinned query"
-                            aria-label={`Edit ${item.title}`}
-                            onClick={() => startEditSaved(item)}
-                          >
-                            <Pencil />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            title="Unpin query"
-                            aria-label={`Unpin ${item.title}`}
-                            onClick={() => void deleteSaved(item)}
-                          >
-                            <PinOff />
-                          </Button>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="history-sql-preview"
-                        data-expanded={expanded}
-                        title={expanded ? "Click to collapse" : "Click to expand full SQL"}
-                        onClick={() => toggleExpanded(key)}
+                <article key={key} className="activity-pinned">
+                  <div className="activity-who">
+                    <strong title={item.title}>{item.title}</strong>
+                    <div className="activity-actions">
+                      <ActionButton
+                        label={`Run ${item.title} in new result tab`}
+                        title={
+                          busy ? "Wait for the running query to finish" : "Run in new result tab"
+                        }
+                        disabled={busy || (!canRun && !connection)}
+                        onClick={() =>
+                          onRun(item.sql, { title: item.title, connectionId: item.connectionId })
+                        }
                       >
-                        <code>{item.sql}</code>
-                      </button>
-
-                      <div className="history-card-meta">
-                        <time
-                          className="history-time"
-                          title={new Date(item.updatedAt).toLocaleString()}
-                        >
-                          {formatHistoryTime(item.updatedAt)}
-                        </time>
-                        {effectiveScope === "all" && connection && (
-                          <span className="history-card-conn" title={connection.name}>
-                            <DatabaseIcon kind={connection.kind} />
-                            <span>{connection.name}</span>
-                          </span>
-                        )}
-                      </div>
-                    </>
-                  )}
+                        <Play />
+                      </ActionButton>
+                      <ActionButton
+                        label={`Copy ${item.title}`}
+                        title={copiedKey === key ? "Copied" : "Copy SQL"}
+                        onClick={() => void handleCopy(key, item.sql, `"${item.title}"`)}
+                      >
+                        {copiedKey === key ? <Check /> : <Copy />}
+                      </ActionButton>
+                      <ActionButton
+                        label={`Edit ${item.title}`}
+                        title="Edit"
+                        onClick={() => startEditSaved(item)}
+                      >
+                        <Pencil />
+                      </ActionButton>
+                      <ActionButton
+                        label={`Unpin ${item.title}`}
+                        title="Unpin"
+                        onClick={() => void deleteSaved(item)}
+                      >
+                        <PinOff />
+                      </ActionButton>
+                    </div>
+                  </div>
+                  <SqlPreview
+                    sql={item.sql}
+                    kind={connection?.kind}
+                    expanded={expandedKeys.has(key)}
+                    onToggle={() => toggleExpanded(key)}
+                  />
+                  <p className="activity-summary" title={new Date(item.updatedAt).toLocaleString()}>
+                    {[
+                      connection?.name,
+                      `updated ${formatHistoryTime(item.updatedAt).toLowerCase()}`,
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </p>
                 </article>
               );
             })}

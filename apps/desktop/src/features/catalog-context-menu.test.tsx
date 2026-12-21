@@ -119,15 +119,15 @@ describe("catalog object classification and SQL helpers", () => {
         object: table,
         column: "first_name",
       }),
-    ).toBe("Columns");
+    ).toBe("Structure");
     expect(
       resolveInspectionSection({
         connection,
         database: "pagila",
         object: table,
-        section: "Keys & Indexes",
+        section: "Structure",
       }),
-    ).toBe("Keys & Indexes");
+    ).toBe("Structure");
     expect(
       resolveInspectionSection({
         connection,
@@ -138,9 +138,6 @@ describe("catalog object classification and SQL helpers", () => {
     ).toBe("DDL");
 
     expect(resolveInspectionSection({ connection, database: "pagila", object: fn })).toBe("DDL");
-    expect(
-      resolveInspectionSection({ connection, database: "pagila", object: fn, section: "Info" }),
-    ).toBe("Info");
     expect(
       resolveInspectionSection({ connection, database: "pagila", object: fn, section: "Data" }),
     ).toBe("DDL");

@@ -5,6 +5,9 @@ import { App } from "./App";
 import { isBrowserShortcut } from "./features/keymap";
 import "./styles/globals.css";
 import "./styles/workspace.css";
+import "./styles/results.css";
+import "./styles/panels.css";
+import "./styles/dialogs.css";
 
 const textFields =
   "textarea, input:not([type]), input:is([type=text], [type=password], [type=number], [type=search], [type=email], [type=url])";

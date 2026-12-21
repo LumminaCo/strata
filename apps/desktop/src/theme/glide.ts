@@ -1,15 +1,18 @@
 import type { Theme } from "@glideapps/glide-data-grid";
 
+/** Glide paints on a canvas, so the CSS tokens have to be resolved to plain sRGB values first. */
 export function gridTheme(): Partial<Theme> {
   const styles = getComputedStyle(document.documentElement);
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  const labelSize = styles.getPropertyValue("--font-size-label").trim();
+  const probe = document.createElement("span");
+  probe.hidden = true;
+  document.documentElement.append(probe);
   function color(token: string) {
-    let value = styles.getPropertyValue(token).trim();
-    while (value.startsWith("var(")) value = styles.getPropertyValue(value.slice(4, -1)).trim();
+    // The browser resolves nested variables and color-mix() on a real element.
+    probe.style.color = `var(${token})`;
+    const value = getComputedStyle(probe).color;
     if (!context) return value;
-    // Glide mixes colors as sRGB, so resolve modern CSS colors before passing them in.
     context.clearRect(0, 0, 1, 1);
     context.fillStyle = value;
     context.fillRect(0, 0, 1, 1);
@@ -19,33 +22,44 @@ export function gridTheme(): Partial<Theme> {
   const muted = color("--muted-foreground");
   const surface = color("--grid-header");
   const selected = color("--grid-selection");
-  return {
-    accentColor: color("--primary"),
-    accentFg: color("--primary-foreground"),
+  const foreground = color("--foreground");
+  const background = color("--background");
+  const theme: Partial<Theme> = {
+    accentColor: color("--marker"),
+    accentFg: color("--noche"),
     accentLight: selected,
-    textDark: color("--foreground"),
+    textDark: foreground,
     textMedium: muted,
     textLight: color("--grid-null"),
-    textHeader: color("--foreground"),
+    textHeader: foreground,
     textGroupHeader: muted,
-    textHeaderSelected: color("--foreground"),
-    textBubble: color("--foreground"),
-    bgIconHeader: surface,
+    textHeaderSelected: foreground,
+    textBubble: foreground,
+    // Second color of the key glyph in headers. Strata uses no other header icon.
+    bgIconHeader: color("--oro"),
     fgIconHeader: muted,
-    bgCell: color("--background"),
-    bgCellMedium: color("--grid-stripe"),
+    bgCell: background,
+    bgCellMedium: surface,
     bgHeader: surface,
-    bgHeaderHasFocus: selected,
-    bgHeaderHovered: color("--muted"),
+    bgHeaderHasFocus: surface,
+    bgHeaderHovered: color("--accent"),
     bgBubble: selected,
     bgBubbleSelected: selected,
     bgSearchResult: selected,
     borderColor: color("--border"),
-    linkColor: color("--workspace-accent"),
-    headerFontStyle: `600 ${labelSize}`,
-    baseFontStyle: labelSize,
+    linkColor: color("--marker"),
+    headerFontStyle: "600 12.5px",
+    baseFontStyle: "12.5px",
+    markerFontStyle: "11px",
     fontFamily: styles.getPropertyValue("--editor-font").trim(),
     editorFontSize: styles.getPropertyValue("--font-size-ui").trim(),
-    cellHorizontalPadding: 9,
+    cellHorizontalPadding: 10,
   };
+  probe.remove();
+  return theme;
+}
+
+/** Interface font for text drawn in grid headers, where Glide's own theme only takes one family. */
+export function gridHeaderFont() {
+  return getComputedStyle(document.documentElement).getPropertyValue("--ui-font").trim();
 }

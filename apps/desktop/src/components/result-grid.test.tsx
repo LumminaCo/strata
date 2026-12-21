@@ -28,7 +28,7 @@ vi.mock("@glideapps/glide-data-grid", () => ({
 }));
 
 vi.mock("@glideapps/glide-data-grid/dist/index.css", () => ({}));
-vi.mock("@/theme/glide", () => ({ gridTheme: () => ({}) }));
+vi.mock("@/theme/glide", () => ({ gridTheme: () => ({}), gridHeaderFont: () => "sans-serif" }));
 
 beforeEach(() => {
   capturedProps = undefined;
@@ -246,13 +246,13 @@ test("renders FK button cells for non-null FK values and follows FK clicks using
   const plainCell = capturedProps?.getCellContent([0, 0]);
   expect(plainCell?.kind).toBe("text");
 
-  // Click inside the FK button rect (width=140, height=25 => button x: 118..136, y: 4..22)
+  // Click inside the FK button rect (width=140, height=25 => button x: 4..22, y: 4..22)
   const preventDefault = vi.fn();
   capturedProps?.onCellClicked?.([1, 0], {
     kind: "cell",
     location: [1, 0],
     bounds: { x: 200, y: 40, width: 140, height: 25 },
-    localEventX: 126,
+    localEventX: 12,
     localEventY: 12,
     button: 0,
     buttons: 1,
@@ -297,7 +297,7 @@ test("renders FK button cells for non-null FK values and follows FK clicks using
     kind: "cell",
     location: [1, 1],
     bounds: { x: 200, y: 65, width: 140, height: 25 },
-    localEventX: 126,
+    localEventX: 12,
     localEventY: 12,
     button: 0,
     buttons: 1,

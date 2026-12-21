@@ -3,27 +3,23 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import type { EditorState } from "@codemirror/state";
 import {
   Activity,
-  Cable,
-  ChevronRight,
   Copy,
-  Database,
   Download,
-  Command as CommandIcon,
   FolderOpen,
-  Save,
   Monitor,
   Moon,
+  PanelLeft,
   Play,
   Plus,
-  RefreshCw,
+  Save,
+  Search,
   Settings2,
-  Square,
   Sun,
-  Trash2,
+  TextQuote,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 
-import { DatabaseIcon } from "@/components/database-icon";
+import { StrataMark } from "@/components/brand";
 import { ResultGrid } from "@/components/load-result-grid";
 import {
   readAggregateFunction,
@@ -33,8 +29,7 @@ import {
 } from "@/components/numeric-aggregate";
 import { NumericAggregateBar } from "@/components/numeric-aggregate-bar";
 import type { ResultSet } from "@/components/result-grid";
-import { SqlEditor, type EditorHandle } from "@/components/sql-editor";
-import { Badge } from "@/components/ui/badge";
+import { SqlEditor, diagnosticOffset, type EditorHandle } from "@/components/sql-editor";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -43,7 +38,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Select } from "@/components/ui/select";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -62,11 +56,15 @@ import {
 } from "@/features/connections";
 import { ActivitySidebar } from "@/features/activity-sidebar";
 import { CatalogExplorer, type CatalogEntry } from "@/features/catalog-explorer";
-import { CatalogPalette, DatabasePicker, SchemaPicker } from "@/features/catalog-dialogs";
+import { formatQualifiedObjectName } from "@/features/catalog-context-menu";
+import { CommandPalette, type PaletteCommand } from "@/features/command-palette";
+import { Home } from "@/features/home";
+import { QueryBar } from "@/features/query-bar";
+import { QueryMessages } from "@/features/query-messages";
+import { DatabasePicker, SchemaPicker } from "@/features/tab-pickers";
 import { SettingsDialog } from "@/features/settings";
 import { QueryCacheBadge } from "@/features/query-cache-badge";
 import { QueryElapsedTime } from "@/features/query-elapsed-time";
-import { QueryMessages } from "@/features/query-messages";
 import {
   QueryNotificationStack,
   appendQueryToast,
@@ -125,12 +123,15 @@ import { useTabDrag } from "@/features/use-tab-drag";
 import { useWorkspace } from "@/features/use-workspace";
 import { useAppUpdate } from "@/features/use-app-update";
 import type { Cell, Connection, ForeignKeyRef, RunMode, SavedTab } from "@/ipc/bindings/protocol";
+import { shortVersion } from "@/lib/server-version";
 import { browserMode, dispatch, errorMessage } from "@/ipc/client";
-import strataLogo from "../../../dev/strata-logo.png";
 
 const themes = ["system", "light", "dark"] as const;
-const themeIcons = { system: Monitor, light: Sun, dark: Moon };
-const environments = { dev: "Development", staging: "Staging", prod: "Production" };
+const themeCommands = [
+  { theme: "light", label: "Use light theme", icon: Sun },
+  { theme: "dark", label: "Use dark theme", icon: Moon },
+  { theme: "system", label: "Follow the system theme", icon: Monitor },
+] as const;
 
 interface ResultViewState {
   draftFilter: string;
@@ -253,13 +254,13 @@ export function App() {
     active.session?.id,
   );
   const editor = useRef<EditorHandle>(null);
+  const root = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const editors = useRef(new Map<string, { current: EditorState | null }>());
   const tabsRef = useRef(data.tabs);
   tabsRef.current = data.tabs;
   const savingSql = useRef(false);
   const filterInput = useRef<FilterInputHandle>(null);
-  const ThemeIcon = themeIcons[theme];
   const dark = theme === "dark" || (theme === "system" && systemDark);
   const editorState = tab ? editors.current.get(tab.id) : undefined;
   const selected = active.selected ?? (active.messages.length ? "messages" : null);
@@ -371,16 +372,6 @@ export function App() {
     if (!localStorage.getItem("strata.theme")) setTheme(data.settings.theme);
   }, [data.settings]);
 
-  function collapseExplorer() {
-    if (explorerPanelRef.current) explorerPanelRef.current.collapse();
-    else setExplorerOpen(false);
-  }
-
-  function expandExplorer() {
-    if (explorerPanelRef.current) explorerPanelRef.current.expand();
-    else setExplorerOpen(true);
-  }
-
   function toggleExplorer() {
     const panel = explorerPanelRef.current;
     if (!panel) {
@@ -411,10 +402,6 @@ export function App() {
     // Reveal hidden results whenever a query starts, whatever path started it.
     if (running) resultsPanelRef.current?.expand();
   }, [running, resultsPanelRef]);
-
-  function openConnectionsSidebar() {
-    expandExplorer();
-  }
 
   // A collapsed sidebar becomes display:none, so focus left inside it falls to <body>,
   // outside the workspace keydown handler, and every shortcut stops firing.
@@ -507,8 +494,7 @@ export function App() {
     });
   }
 
-  function changeTheme() {
-    const next = themes[(themes.indexOf(theme) + 1) % themes.length] ?? "system";
+  function changeTheme(next: (typeof themes)[number]) {
     localStorage.setItem("strata.theme", next);
     setTheme(next);
   }
@@ -1000,23 +986,174 @@ export function App() {
     editors.current.set(tab.id, state);
   }
 
-  const stopButton = (
-    <Button
-      variant="destructive"
-      onClick={() => void data.stop()}
-      title={shortcuts.stop}
-      disabled={
-        active.busy === "Stopping" || (!active.busy && !active.results.some((item) => item.more))
-      }
-    >
-      <Square /> Stop
-    </Button>
-  );
+  async function copyMcpConfig() {
+    try {
+      const config = await dispatch("mcp_config");
+      await navigator.clipboard.writeText(JSON.stringify(config, null, 2));
+      data.setNotice("MCP configuration copied.");
+    } catch (error) {
+      data.setNotice(errorMessage(error));
+    }
+  }
+
+  function newSqlTab() {
+    if (!profile?.id) return;
+    setSchemaSelected(undefined);
+    data.addTab(profile.id);
+  }
+
+  function selectScriptTab(id: string) {
+    resolution.current++;
+    setResolveTip("");
+    setSchemaSelected(undefined);
+    data.selectTab(id);
+  }
+
+  /** Opens SQL in its own tab, on the connection it belongs to or the one in use. */
+  function openQuery(sql: string, connectionId: string | null) {
+    const target = data.profiles.find((entry) => entry.id === connectionId) ?? profile;
+    const id = target?.id ?? data.profiles[0]?.id;
+    if (id) openTab(id, undefined, sql);
+    else data.setNotice("Add a connection to open this query.");
+  }
+
+  function generateSelect(entry: CatalogEntry, sql: string) {
+    const { connection, database, object } = entry;
+    if (!connection.id) return;
+    openTab(
+      connection.id,
+      database,
+      sql,
+      connection.kind === "sqlserver" ? undefined : object.schema,
+    );
+  }
+
+  const editing = !!tab && !schemaActive;
+  const errorOffset =
+    active.diagnostic && tab?.text === active.diagnostic.text
+      ? diagnosticOffset(active.diagnostic)
+      : undefined;
+  const errorLine =
+    errorOffset === undefined ? undefined : tab?.text.slice(0, errorOffset).split("\n").length;
+  // The environment on screen: a table tab can belong to another connection than the SQL tab behind it.
+  const shownProfile = schemaActive ? schemaActive.connection : tab ? profile : undefined;
+
+  const commands: PaletteCommand[] = [
+    {
+      id: "new-query",
+      label: "New query",
+      icon: Plus,
+      shortcut: browserMode ? "Alt+T" : shortcuts.newTab,
+      keywords: "sql tab",
+      disabled: !profile?.id,
+      run: newSqlTab,
+    },
+    {
+      id: "run",
+      label: "Run statement",
+      icon: Play,
+      shortcut: shortcuts.run,
+      disabled: !editing || !!active.busy,
+      run: () => run("statement"),
+    },
+    {
+      id: "script",
+      label: "Run script",
+      icon: Play,
+      shortcut: shortcuts.script,
+      disabled: !editing || !!active.busy,
+      run: () => run("script"),
+    },
+    {
+      id: "explain",
+      label: "Explain statement",
+      icon: TextQuote,
+      shortcut: shortcuts.explain,
+      keywords: "plan",
+      disabled: !editing || !!active.busy,
+      run: () => run("explain"),
+    },
+    {
+      id: "format",
+      label: "Format SQL",
+      icon: TextQuote,
+      shortcut: shortcuts.format,
+      disabled: !editing,
+      run: () => void formatSql(),
+    },
+    {
+      id: "open-file",
+      label: "Open SQL file",
+      icon: FolderOpen,
+      shortcut: shortcuts.openSql,
+      disabled: !profile?.id,
+      run: () => void requestOpenSqlFile(),
+    },
+    {
+      id: "save-file",
+      label: "Save SQL file",
+      icon: Save,
+      shortcut: shortcuts.saveSql,
+      disabled: !editing,
+      run: () => void saveSqlFile(false),
+    },
+    {
+      id: "activity",
+      label: "Show activity",
+      icon: Activity,
+      shortcut: shortcuts.activity,
+      keywords: "history agents pinned queries",
+      run: openActivitySidebar,
+    },
+    {
+      id: "explorer",
+      label: explorerOpen ? "Hide the explorer" : "Show the explorer",
+      icon: PanelLeft,
+      shortcut: shortcuts.explorer,
+      keywords: "sidebar connections",
+      run: toggleExplorer,
+    },
+    {
+      id: "new-connection",
+      label: "New connection",
+      icon: Plus,
+      disabled: !data.workspace,
+      run: () => editConnection(emptyConnection),
+    },
+    {
+      id: "mcp",
+      label: "Copy MCP configuration",
+      icon: Copy,
+      keywords: "agent claude",
+      disabled: browserMode,
+      run: () => void copyMcpConfig(),
+    },
+    ...themeCommands
+      .filter((entry) => entry.theme !== theme)
+      .map((entry) => ({
+        id: `theme-${entry.theme}`,
+        label: entry.label,
+        icon: entry.icon,
+        keywords: "change appearance color",
+        run: () => changeTheme(entry.theme),
+      })),
+    {
+      id: "settings",
+      label: "Settings",
+      icon: Settings2,
+      keywords: "preferences keybindings",
+      disabled: !data.settings,
+      run: () => setSettingsOpen(true),
+    },
+  ];
 
   return (
     <div
+      ref={root}
       className="workspace"
-      data-env={profile?.env}
+      data-env={shownProfile?.env}
+      data-explorer-open={explorerOpen}
+      style={{ "--explorer-width": `${initialSidebarWidth}px` } as CSSProperties}
       onKeyDownCapture={(event) => {
         if (
           connectionEditor ||
@@ -1040,9 +1177,7 @@ export function App() {
             runInNewTab: () => run("statement", true),
             script: () => run("script"),
             stop: () => void data.stop(),
-            newTab: () => {
-              if (profile?.id) data.addTab(profile.id);
-            },
+            newTab: newSqlTab,
             closeTab: () => {
               if (schemaSelected) {
                 setSchemaTabs((tabs) =>
@@ -1090,34 +1225,150 @@ export function App() {
           if (file) void openSqlFile(file);
         }}
       />
-      <header className="toolbar">
-        <div className="brand">
-          <img src={strataLogo} alt="" width={24} height={24} />
-          <span>Strata</span>
+      <header className="app-header on-noche">
+        <div className="app-brand">
+          <StrataMark />
+          <span>STRATA</span>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={explorerOpen ? "Hide connections" : "Show connections"}
+            aria-pressed={explorerOpen}
+            title={`${explorerOpen ? "Hide" : "Show"} connections (${shortcuts.explorer})`}
+            onClick={toggleExplorer}
+          >
+            <PanelLeft />
+          </Button>
         </div>
-        <div className="toolbar-actions">
-          {!browserMode &&
-            (update.version ? (
-              <Button
-                variant="outline"
-                disabled={!data.workspace || !!update.status}
-                title={`Update to Strata ${update.version}`}
-                onClick={installUpdate}
-              >
-                <Download /> Update
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                title={update.checking ? "Checking for updates…" : "Check for updates"}
-                aria-label={update.checking ? "Checking for updates" : "Check for updates"}
-                disabled={update.checking || !!update.status}
-                onClick={() => void update.check()}
-              >
-                <RefreshCw className={update.checking ? "update-check-spin" : undefined} />
-              </Button>
-            ))}
+        <div
+          className="query-tab-list"
+          role="tablist"
+          aria-label="SQL tabs"
+          ref={(element) => {
+            scriptTabDrag.listRef.current = element;
+            schemaTabDrag.listRef.current = element;
+          }}
+        >
+          {data.tabs.map((item, index) => {
+            const connection = data.profiles.find((value) => value.id === item.connectionId);
+            const defaultLabel = defaultScriptTabLabel(data.tabs, item, connection?.name);
+            const label = scriptTabLabel(data.tabs, item, connection?.name);
+            const unsaved = isSqlTabUnsaved(item.text, savedSqlByTab[item.id]);
+            const closeShortcut = browserMode ? "Alt+W" : shortcuts.closeTab;
+            return (
+              <ScriptTabItem
+                key={item.id}
+                tab={item}
+                label={label}
+                defaultLabel={defaultLabel}
+                active={!schemaActive && tab?.id === item.id}
+                unsaved={unsaved}
+                renaming={renamingScriptTabId === item.id}
+                canMoveLeft={index > 0}
+                canMoveRight={index < data.tabs.length - 1}
+                canCloseOthers={data.tabs.length > 1}
+                canCloseRight={index < data.tabs.length - 1}
+                closeShortcut={closeShortcut}
+                dragProps={scriptTabDrag.getTabProps(item.id)}
+                onSelect={() => selectScriptTab(item.id)}
+                onStartRename={() => setRenamingScriptTabId(item.id)}
+                onCommitRename={(value) => {
+                  data.renameTab(item.id, value);
+                  setRenamingScriptTabId(null);
+                }}
+                onCancelRename={() => setRenamingScriptTabId(null)}
+                onResetName={() => data.renameTab(item.id, undefined)}
+                onMoveLeft={() => data.shiftTab(item.id, -1)}
+                onMoveRight={() => data.shiftTab(item.id, 1)}
+                onDuplicate={() => {
+                  setSchemaSelected(undefined);
+                  data.duplicateTab(item.id);
+                }}
+                onClose={() => closeTab(item.id)}
+                onCloseOthers={() =>
+                  closeManyTabs(
+                    data.tabs.filter((entry) => entry.id !== item.id).map((entry) => entry.id),
+                  )
+                }
+                onCloseRight={() =>
+                  closeManyTabs(data.tabs.slice(index + 1).map((entry) => entry.id))
+                }
+              />
+            );
+          })}
+          {schemaTabs.map((item, index) => {
+            const key = inspectionKey(item);
+            return (
+              <SchemaTabItem
+                key={key}
+                item={item}
+                active={schemaSelected === key}
+                canMoveLeft={index > 0}
+                canMoveRight={index < schemaTabs.length - 1}
+                canCloseOthers={schemaTabs.length > 1}
+                dragProps={schemaTabDrag.getTabProps(key)}
+                onSelect={() => setSchemaSelected(key)}
+                onMoveLeft={() =>
+                  setSchemaTabs((current) => moveItemByOffset(current, key, -1, inspectionKey))
+                }
+                onMoveRight={() =>
+                  setSchemaTabs((current) => moveItemByOffset(current, key, 1, inspectionKey))
+                }
+                onClose={() => {
+                  if (schemaSelected === key) setSchemaSelected(undefined);
+                  setSchemaTabs((tabs) => tabs.filter((entry) => inspectionKey(entry) !== key));
+                }}
+                onCloseOthers={() => {
+                  setSchemaSelected(key);
+                  setSchemaTabs((tabs) => tabs.filter((entry) => inspectionKey(entry) === key));
+                }}
+              />
+            );
+          })}
+        </div>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className="new-tab"
+          title={`New SQL tab (${browserMode ? "Alt+T" : shortcuts.newTab})`}
+          aria-label="New SQL tab"
+          disabled={!profile?.id}
+          onClick={newSqlTab}
+        >
+          <Plus />
+        </Button>
+        <div className="header-end">
+          {!browserMode && update.version && (
+            <Button
+              disabled={!data.workspace || !!update.status}
+              title={`Update to Strata ${update.version}`}
+              onClick={installUpdate}
+            >
+              <Download /> Update
+            </Button>
+          )}
+          <button
+            type="button"
+            className="header-search"
+            title={`Search or run a command (${shortcuts.palette})`}
+            onClick={() => setPalette(true)}
+          >
+            <Search aria-hidden="true" />
+            <span>
+              Search<span className="header-search-more"> or run a command</span>
+            </span>
+            <kbd>Ctrl K</kbd>
+          </button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Activity"
+            aria-pressed={activityOpen}
+            title={`Activity (${shortcuts.activity})`}
+            onClick={toggleActivitySidebar}
+          >
+            <Activity />
+          </Button>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -1127,44 +1378,6 @@ export function App() {
             onClick={() => setSettingsOpen(true)}
           >
             <Settings2 />
-          </Button>
-          {!browserMode && (
-            <Button
-              variant="ghost"
-              onClick={() =>
-                void dispatch("mcp_config")
-                  .then((config) => navigator.clipboard.writeText(JSON.stringify(config, null, 2)))
-                  .then(() => data.setNotice("MCP configuration copied."))
-                  .catch((error: unknown) => data.setNotice(errorMessage(error)))
-              }
-            >
-              Copy MCP config
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            title="Quick open (Ctrl+K)"
-            aria-label="Quick open"
-            onClick={() => setPalette(true)}
-          >
-            <CommandIcon />
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={changeTheme}
-            aria-label={`Theme: ${theme}. Change theme.`}
-            title="Change theme"
-          >
-            <ThemeIcon />{" "}
-            <span>{theme === "system" ? "System" : theme === "light" ? "Light" : "Dark"}</span>
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => editConnection(emptyConnection)}
-            disabled={!data.workspace}
-          >
-            <Plus /> New connection
           </Button>
         </div>
       </header>
@@ -1203,30 +1416,23 @@ export function App() {
           style={{ overflow: "hidden" }}
           onResize={(panelSize) => {
             const open = panelSize.asPercentage > 0;
+            // The tab strip starts where the workspace does, so the brand follows the explorer.
+            if (open)
+              root.current?.style.setProperty("--explorer-width", `${panelSize.inPixels}px`);
             keepFocusOnHide(open, ".connections-sidebar");
             setExplorerOpen((current) => (current === open ? current : open));
           }}
         >
-          <aside className="explorer connections-sidebar" aria-label="Connections">
-            <div className="sidebar-heading">
-              <h2>Connections</h2>
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                title={`Collapse connections (${shortcuts.explorer})`}
-                aria-label="Collapse connections"
-                onClick={collapseExplorer}
-              >
-                <ChevronRight />
-              </Button>
-            </div>
+          <aside className="connections-sidebar on-noche" aria-label="Connections">
             <CatalogExplorer
               profiles={data.profiles}
               active={profile?.id}
               revision={data.catalogRevision}
+              selected={schemaActive}
               canPin={!!tab}
               canInsertInEditor={Boolean(tab && !schemaActive)}
               scope={data.scope}
+              onNewConnection={data.workspace ? () => editConnection(emptyConnection) : undefined}
               onObjects={catalog.captureObjects}
               onEntries={setEntries}
               openSql={openTab}
@@ -1242,39 +1448,6 @@ export function App() {
               }
               onDeleteConnection={(connection) => setDeletion(connection)}
             />
-            {profile?.id && (
-              <div className="profile-actions">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  title="Edit connection"
-                  aria-label="Edit connection"
-                  onClick={() => editConnection(profile)}
-                >
-                  <Settings2 />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  title="Duplicate connection"
-                  aria-label="Duplicate connection"
-                  onClick={() =>
-                    editConnection({ ...profile, id: null, name: `${profile.name} copy` })
-                  }
-                >
-                  <Copy />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  title="Delete connection"
-                  aria-label="Delete connection"
-                  onClick={() => setDeletion(profile)}
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-            )}
           </aside>
         </ResizablePanel>
 
@@ -1287,144 +1460,6 @@ export function App() {
 
         <ResizablePanel id="workspace" minSize="30%" style={{ overflow: "hidden" }}>
           <main className="query-workspace">
-            <div className="query-tabs">
-              {!explorerOpen && (
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  title={`Show connections (${shortcuts.explorer})`}
-                  aria-label="Show connections"
-                  onClick={openConnectionsSidebar}
-                >
-                  <Database />
-                </Button>
-              )}
-              <div
-                className="query-tab-list"
-                role="tablist"
-                aria-label="SQL tabs"
-                ref={(element) => {
-                  scriptTabDrag.listRef.current = element;
-                  schemaTabDrag.listRef.current = element;
-                }}
-              >
-                {data.tabs.map((item, index) => {
-                  const connection = data.profiles.find((value) => value.id === item.connectionId);
-                  const defaultLabel = defaultScriptTabLabel(data.tabs, item, connection?.name);
-                  const label = scriptTabLabel(data.tabs, item, connection?.name);
-                  const unsaved = isSqlTabUnsaved(item.text, savedSqlByTab[item.id]);
-                  const closeShortcut = browserMode ? "Alt+W" : shortcuts.closeTab;
-                  return (
-                    <ScriptTabItem
-                      key={item.id}
-                      tab={item}
-                      connection={connection}
-                      label={label}
-                      defaultLabel={defaultLabel}
-                      active={!schemaActive && tab?.id === item.id}
-                      unsaved={unsaved}
-                      renaming={renamingScriptTabId === item.id}
-                      canMoveLeft={index > 0}
-                      canMoveRight={index < data.tabs.length - 1}
-                      canCloseOthers={data.tabs.length > 1}
-                      canCloseRight={index < data.tabs.length - 1}
-                      closeShortcut={closeShortcut}
-                      dragProps={scriptTabDrag.getTabProps(item.id)}
-                      onSelect={() => {
-                        resolution.current++;
-                        setResolveTip("");
-                        setSchemaSelected(undefined);
-                        data.selectTab(item.id);
-                      }}
-                      onStartRename={() => setRenamingScriptTabId(item.id)}
-                      onCommitRename={(value) => {
-                        data.renameTab(item.id, value);
-                        setRenamingScriptTabId(null);
-                      }}
-                      onCancelRename={() => setRenamingScriptTabId(null)}
-                      onResetName={() => data.renameTab(item.id, undefined)}
-                      onMoveLeft={() => data.shiftTab(item.id, -1)}
-                      onMoveRight={() => data.shiftTab(item.id, 1)}
-                      onDuplicate={() => {
-                        setSchemaSelected(undefined);
-                        data.duplicateTab(item.id);
-                      }}
-                      onClose={() => closeTab(item.id)}
-                      onCloseOthers={() =>
-                        closeManyTabs(
-                          data.tabs
-                            .filter((entry) => entry.id !== item.id)
-                            .map((entry) => entry.id),
-                        )
-                      }
-                      onCloseRight={() =>
-                        closeManyTabs(data.tabs.slice(index + 1).map((entry) => entry.id))
-                      }
-                    />
-                  );
-                })}
-                {schemaTabs.map((item, index) => {
-                  const key = inspectionKey(item);
-                  return (
-                    <SchemaTabItem
-                      key={key}
-                      item={item}
-                      active={schemaSelected === key}
-                      canMoveLeft={index > 0}
-                      canMoveRight={index < schemaTabs.length - 1}
-                      canCloseOthers={schemaTabs.length > 1}
-                      dragProps={schemaTabDrag.getTabProps(key)}
-                      onSelect={() => setSchemaSelected(key)}
-                      onMoveLeft={() =>
-                        setSchemaTabs((current) =>
-                          moveItemByOffset(current, key, -1, inspectionKey),
-                        )
-                      }
-                      onMoveRight={() =>
-                        setSchemaTabs((current) => moveItemByOffset(current, key, 1, inspectionKey))
-                      }
-                      onClose={() => {
-                        if (schemaSelected === key) setSchemaSelected(undefined);
-                        setSchemaTabs((tabs) =>
-                          tabs.filter((entry) => inspectionKey(entry) !== key),
-                        );
-                      }}
-                      onCloseOthers={() => {
-                        setSchemaSelected(key);
-                        setSchemaTabs((tabs) =>
-                          tabs.filter((entry) => inspectionKey(entry) === key),
-                        );
-                      }}
-                    />
-                  );
-                })}
-              </div>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                title={`New SQL tab (${browserMode ? "Alt+T" : shortcuts.newTab})`}
-                aria-label="New SQL tab"
-                disabled={!profile?.id}
-                onClick={() => {
-                  if (profile?.id) data.addTab(profile.id);
-                }}
-              >
-                <Plus />
-              </Button>
-              {(!tab || schemaActive) && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="query-tabs-activity"
-                  aria-pressed={activityOpen}
-                  title={`Activity (${shortcuts.activity})`}
-                  onClick={toggleActivitySidebar}
-                >
-                  <Activity /> Activity
-                </Button>
-              )}
-            </div>
-
             {schemaActive ? (
               <section className="schema-workspace" aria-label="Schema tab">
                 <TableInspector
@@ -1433,6 +1468,8 @@ export function App() {
                   theme={String(dark)}
                   full
                   credentials={inspectionCredentials}
+                  onCopyDdl={(entry) => void copyObjectDdl(entry)}
+                  onNewQuery={generateSelect}
                   onValue={showCell}
                   onFollowForeignKey={({ entry, target, value, columnKind }) =>
                     void openForeignKeyTable({
@@ -1447,162 +1484,61 @@ export function App() {
               </section>
             ) : tab && state ? (
               <>
-                <div className="query-actions">
-                  <Button
-                    onClick={() => run("statement")}
-                    title={shortcuts.run}
-                    disabled={!profile || !!active.busy}
-                  >
-                    <Play /> Run
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={() => run("script")}
-                    title={shortcuts.script}
-                    disabled={!profile || !!active.busy}
-                  >
-                    Run script
-                  </Button>
-                  {stopButton}
-                  <Button
-                    variant="ghost"
-                    onClick={() => run("explain")}
-                    title={shortcuts.explain}
-                    disabled={!profile || !!active.busy}
-                  >
-                    Explain
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => void formatSql()}
-                    title={shortcuts.format}
-                    disabled={!profile}
-                  >
-                    Format
-                  </Button>
-                  {profile?.kind === "oracle" && (
-                    <Button
-                      variant="ghost"
-                      aria-pressed={!!active.dbmsOutput}
-                      onClick={() => void data.toggleDbmsOutput()}
-                      disabled={!active.session || !!active.busy}
-                    >
-                      DBMS Output
-                    </Button>
-                  )}
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Open SQL file"
-                    title={`Open SQL file (${shortcuts.openSql})`}
-                    disabled={!profile}
-                    onClick={() => void requestOpenSqlFile()}
-                  >
-                    <FolderOpen />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label="Save SQL file"
-                    title={(() => {
-                      const linkedPath = savedSqlByTab[tab.id]?.path ?? tab.filePath;
-                      const base = `Save SQL file (${shortcuts.saveSql}, Save as: ${shortcuts.saveSqlAs})`;
-                      return linkedPath ? `${base} · ${linkedPath}` : base;
-                    })()}
-                    onClick={() => void saveSqlFile(false)}
-                  >
-                    <Save />
-                  </Button>
-                  <div className="query-actions-end">
-                    {active.session && (
-                      <div className="transaction-actions">
-                        <Select
-                          aria-label="Transaction mode"
-                          size="sm"
-                          value={active.transaction?.manual ? "manual" : "auto"}
+                <QueryBar
+                  profile={profile}
+                  active={active}
+                  timer={queryTimer}
+                  savedPath={savedSqlByTab[tab.id]?.path ?? tab.filePath}
+                  pickers={
+                    profile?.id && (
+                      <>
+                        <span className="bar-slash">/</span>
+                        <DatabasePicker
+                          key={profile.id}
+                          selected={tab.database ?? profile.database}
                           disabled={!!active.busy || !!active.transaction?.open}
-                          onValueChange={(mode) => void data.transactionMode(mode === "manual")}
-                          items={[
-                            { value: "auto", label: "Auto" },
-                            { value: "manual", label: "Manual" },
-                          ]}
+                          load={async () =>
+                            dispatch("list_databases", { scope: await data.scope(profile) })
+                          }
+                          onChange={(database) => data.setDatabase(tab.id, database)}
                         />
-                        {active.transaction?.open && (
+                        {profile.kind !== "sqlserver" && (
                           <>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={!!active.busy}
-                              onClick={() => void data.finishTransaction(true)}
-                            >
-                              Commit
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={!!active.busy}
-                              onClick={() => void data.finishTransaction(false)}
-                            >
-                              Rollback
-                            </Button>
+                            <span className="bar-slash">/</span>
+                            <SchemaPicker
+                              key={`${profile.id}:${tab.database ?? profile.database}:${data.catalogRevision}:${active.session ? 1 : 0}`}
+                              selected={defaultSchema}
+                              disabled={!!active.busy || !!active.transaction?.open}
+                              load={async () =>
+                                dispatch("list_schemas", {
+                                  scope: await data.scope(profile, tab.database),
+                                })
+                              }
+                              onChange={(schema) => void data.setSchema(tab.id, schema)}
+                            />
                           </>
                         )}
-                      </div>
-                    )}
-                    {profile?.id && (
-                      <DatabasePicker
-                        key={profile.id}
-                        selected={tab.database ?? profile.database}
-                        disabled={!!active.busy || !!active.transaction?.open}
-                        load={async () =>
-                          dispatch("list_databases", { scope: await data.scope(profile) })
-                        }
-                        onChange={(database) => data.setDatabase(tab.id, database)}
-                      />
-                    )}
-                    {profile?.id && profile.kind !== "sqlserver" && (
-                      <SchemaPicker
-                        key={`${profile.id}:${tab.database ?? profile.database}:${data.catalogRevision}:${active.session ? 1 : 0}`}
-                        selected={defaultSchema}
-                        disabled={!!active.busy || !!active.transaction?.open}
-                        load={async () =>
-                          dispatch("list_schemas", {
-                            scope: await data.scope(profile, tab.database),
-                          })
-                        }
-                        onChange={(schema) => void data.setSchema(tab.id, schema)}
-                      />
-                    )}
-                    <Button
-                      variant="ghost"
-                      disabled={!profile || !!active.busy}
-                      onClick={() => {
-                        if (!active.session) data.connect();
-                        else if (tab && data.transactionAtRisk(tab.id))
-                          setCloseWarning({
-                            title: "Disconnect this tab?",
-                            confirm: data.disconnect,
-                          });
-                        else data.disconnect();
-                      }}
-                    >
-                      <Cable /> {active.session ? "Disconnect" : "Connect"}
-                    </Button>
-                    {profile && (
-                      <Badge variant="outline" className="environment-badge" data-env={profile.env}>
-                        {environments[profile.env]}
-                      </Badge>
-                    )}
-                    <Button
-                      variant="ghost"
-                      aria-pressed={activityOpen}
-                      title={`Activity (${shortcuts.activity})`}
-                      onClick={toggleActivitySidebar}
-                    >
-                      <Activity /> Activity
-                    </Button>
-                  </div>
-                </div>
+                      </>
+                    )
+                  }
+                  onRun={run}
+                  onStop={() => void data.stop()}
+                  onFormat={() => void formatSql()}
+                  onOpenFile={() => void requestOpenSqlFile()}
+                  onSave={(saveAs) => void saveSqlFile(saveAs)}
+                  onToggleDbmsOutput={() => void data.toggleDbmsOutput()}
+                  onTransactionMode={(manual) => void data.transactionMode(manual)}
+                  onFinishTransaction={(commit) => void data.finishTransaction(commit)}
+                  onToggleConnection={() => {
+                    if (!active.session) data.connect();
+                    else if (data.transactionAtRisk(tab.id))
+                      setCloseWarning({
+                        title: "Disconnect this tab?",
+                        confirm: data.disconnect,
+                      });
+                    else data.disconnect();
+                  }}
+                />
                 <ResizablePanelGroup
                   orientation="vertical"
                   className="editor-and-results"
@@ -1630,7 +1566,10 @@ export function App() {
                       )}
                     </section>
                   </ResizablePanel>
-                  <ResizableHandle aria-label="Resize editor and results" />
+                  <ResizableHandle
+                    className="results-rule"
+                    aria-label="Resize editor and results"
+                  />
                   <ResizablePanel
                     panelRef={resultsPanelRef}
                     minSize="104px"
@@ -1651,7 +1590,7 @@ export function App() {
                         filterInput.current?.focus({ openSuggestions: true, selectAll: true });
                       }}
                     >
-                      <div className="panel-heading">
+                      <div className="results-header">
                         <div
                           className="result-tabs"
                           role="tablist"
@@ -1758,37 +1697,53 @@ export function App() {
                             return null;
                           })}
                         </div>
-                        {result && (
-                          <div className="result-actions">
-                            {result.cache && (
-                              <QueryCacheBadge
-                                cachedAt={result.cache.cachedAt}
-                                expiresAt={result.cache.expiresAt}
-                                originalElapsedMs={result.cache.originalElapsedMs}
+                        <div className="result-summary">
+                          {result && (
+                            <span data-testid="result-count" className="result-count">
+                              <strong>{result.rows.length.toLocaleString()}</strong>{" "}
+                              {result.rows.length === 1 && !result.more ? "row" : "rows"}
+                              {result.more
+                                ? ", more available"
+                                : result.capped
+                                  ? ", row cap reached"
+                                  : ""}
+                            </span>
+                          )}
+                          {!active.busy && !selectedInspection && active.elapsed !== undefined && (
+                            <span>{active.elapsed} ms</span>
+                          )}
+                          {result?.cache && (
+                            <QueryCacheBadge
+                              cachedAt={result.cache.cachedAt}
+                              expiresAt={result.cache.expiresAt}
+                              originalElapsedMs={result.cache.originalElapsedMs}
+                              disabled={!!active.busy}
+                              onRefresh={
+                                result.sourceQuery ? () => data.refreshResult(result) : undefined
+                              }
+                            />
+                          )}
+                          {result?.more && (
+                            <>
+                              <Button
+                                variant="link"
+                                size="text"
                                 disabled={!!active.busy}
-                                onRefresh={
-                                  result.sourceQuery ? () => data.refreshResult(result) : undefined
-                                }
-                              />
-                            )}
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={!result.more || !!active.busy}
-                              onClick={() => void data.fetchRows(result)}
-                            >
-                              Fetch more
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={!result.more || !!active.busy}
-                              onClick={() => void data.fetchRows(result, true)}
-                            >
-                              Fetch all
-                            </Button>
-                          </div>
-                        )}
+                                onClick={() => void data.fetchRows(result)}
+                              >
+                                Fetch more
+                              </Button>
+                              <Button
+                                variant="link"
+                                size="text"
+                                disabled={!!active.busy}
+                                onClick={() => void data.fetchRows(result, true)}
+                              >
+                                Fetch all
+                              </Button>
+                            </>
+                          )}
+                        </div>
                       </div>
                       {selectedInspection ? (
                         <TableInspector
@@ -1903,17 +1858,20 @@ export function App() {
                           />
                         </div>
                       ) : active.messages.length ? (
-                        <QueryMessages key={tab?.id} messages={active.messages} />
+                        <QueryMessages
+                          key={tab?.id}
+                          messages={active.messages}
+                          kind={profile?.kind}
+                          errorLine={errorLine}
+                          onGoToError={() => {
+                            if (errorOffset !== undefined) editor.current?.goTo(errorOffset);
+                          }}
+                          onCopy={(text) => void copyText(text, "message")}
+                        />
                       ) : (
                         <div className="results-empty">
                           {waitingForResults ? (
-                            <div className="grid justify-items-center gap-2">
-                              <span>
-                                {running ? "Waiting for results…" : "Stopping query…"}
-                                {queryTimer && <> · {queryTimer}</>}
-                              </span>
-                              {stopButton}
-                            </div>
+                            <span>{running ? "Waiting for results" : "Stopping query"}</span>
                           ) : (
                             "Run a statement to see results here."
                           )}
@@ -1924,20 +1882,15 @@ export function App() {
                 </ResizablePanelGroup>
               </>
             ) : (
-              <section className="workspace-empty">
-                <div className="empty-state">
-                  <div className="empty-state-icon">
-                    <Database />
-                  </div>
-                  <h1>{data.profiles.length ? "Select a connection" : "Connect to PostgreSQL"}</h1>
-                  {!data.profiles.length && data.workspace && (
-                    <Button onClick={() => editConnection(emptyConnection)}>
-                      <Plus /> New connection
-                    </Button>
-                  )}
-                  {!data.workspace && data.notice && <Button onClick={data.retry}>Retry</Button>}
-                </div>
-              </section>
+              <Home
+                ready={!!data.workspace}
+                notice={data.notice}
+                profiles={data.profiles}
+                onRetry={data.retry}
+                onNewConnection={() => editConnection(emptyConnection)}
+                onOpenConnection={(id) => openTab(id)}
+                onOpenQuery={(query) => openQuery(query.sql, query.connectionId)}
+              />
             )}
           </main>
         </ResizablePanel>
@@ -1999,57 +1952,32 @@ export function App() {
         }}
       />
       <footer className="status-bar" role="status">
-        <span
-          className="status-dot"
-          data-status={active.session ? "ready" : data.notice ? "unavailable" : "idle"}
-        />
-        <span>
-          {active.busy ??
-            (active.session ? "Connected" : data.workspace ? "Disconnected" : "Starting…")}
-        </span>
-        {profile && (
-          <span className="status-connection">
-            <DatabaseIcon kind={profile.kind} />
-            {profile.name}
-          </span>
-        )}
-        {active.session && (
+        {schemaActive ? (
+          <span className="status-sessions">{sessionLabel(schemaActive.connection)}</span>
+        ) : tab || !data.workspace ? (
           <>
-            <span>{active.session.version.split(" ").slice(0, 2).join(" ")}</span>
-            <span>
-              {active.session.database}
-              {active.session.schema ? ` / ${active.session.schema}` : ""}
+            <span className="status-state" data-connected={!!active.session}>
+              {active.busy ??
+                (active.session ? "Connected" : data.workspace ? "Disconnected" : "Starting")}
             </span>
+            {active.session && (
+              <span className="status-version">{shortVersion(active.session.version)}</span>
+            )}
+            {tab && profile && <span className="status-sessions">{sessionLabel(profile)}</span>}
           </>
-        )}
-        {result && (
-          <span data-testid="result-count">
-            {result.rows.length.toLocaleString()} rows
-            {fetchingResult
-              ? " · fetching rows…"
-              : result.more
-                ? " · more available"
-                : result.capped
-                  ? " · row cap reached"
-                  : ""}
-          </span>
-        )}
-        {queryTimer ? (
-          (!waitingForResults || schemaActive) && queryTimer
-        ) : active.elapsed !== undefined ? (
-          <span>
-            {active.elapsed} ms{result?.cache ? " (cached)" : ""}
-          </span>
         ) : null}
-        {profile?.readOnly && <span>Read-only</span>}
-        {active.transaction?.open && <span className="transaction-open">Transaction open</span>}
-        {!schemaActive && !selectedInspection && result && gridAggregate && (
-          <NumericAggregateBar
-            summary={gridAggregate}
-            fn={aggregateFn}
-            onChangeFn={changeAggregateFn}
-          />
-        )}
+        <div className="status-end">
+          {editing && !selectedInspection && result && gridAggregate && (
+            <NumericAggregateBar
+              summary={gridAggregate}
+              fn={aggregateFn}
+              onChangeFn={changeAggregateFn}
+            />
+          )}
+          {active.transaction?.open && (
+            <span className="transaction-open">Uncommitted changes in this tab</span>
+          )}
+        </div>
       </footer>
 
       {update.status && (
@@ -2124,14 +2052,35 @@ export function App() {
         />
       )}
       {palette && (
-        <CatalogPalette
+        <CommandPalette
           entries={entries}
+          tabs={data.tabs.map((item) => {
+            const connection = data.profiles.find((value) => value.id === item.connectionId);
+            return {
+              id: item.id,
+              label: scriptTabLabel(data.tabs, item, connection?.name),
+              detail: connection?.name ?? "",
+            };
+          })}
+          commands={commands}
+          canPin={!!tab}
+          canInsert={editing}
           onClose={() => setPalette(false)}
-          onOpen={openObject}
-          onActivity={() => {
-            setPalette(false);
-            openActivitySidebar();
-          }}
+          onOpenObject={openObject}
+          onPinObject={pinObject}
+          onOpenTab={selectScriptTab}
+          onOpenQuery={(query) => openQuery(query.sql, query.connectionId)}
+          onGenerateSelect={generateSelect}
+          onCopyDdl={(entry) => void copyObjectDdl(entry)}
+          onInsertName={(entry) =>
+            editor.current?.insert(
+              formatQualifiedObjectName(
+                entry.object.schema,
+                entry.object.name,
+                entry.connection.kind,
+              ),
+            )
+          }
         />
       )}
       {connectionEditor && (
@@ -2166,10 +2115,26 @@ export function App() {
       )}
       {data.modal?.kind === "query" && (
         <Confirmation
-          title={`Run SQL on ${data.modal.name}?`}
-          description={data.modal.reason}
+          title={
+            <>
+              Run SQL on <em>{data.modal.connection.name}</em>?
+            </>
+          }
+          description={
+            data.modal.manual
+              ? `${data.modal.reason} Manual commit is on, so nothing is final until you commit.`
+              : data.modal.reason
+          }
           sql={data.modal.sql}
-          action="Run SQL"
+          kind={data.modal.connection.kind}
+          env={data.modal.connection.env}
+          action={
+            data.modal.connection.env === "prod"
+              ? "Run on production"
+              : data.modal.connection.env === "staging"
+                ? "Run on staging"
+                : "Run SQL"
+          }
           onCancel={() => data.setModal(undefined)}
           onConfirm={data.modal.submit}
         />
@@ -2203,6 +2168,13 @@ export function App() {
       )}
     </div>
   );
+}
+
+function sessionLabel(profile: Connection) {
+  const mode = profile.options?.session_mode ?? "independent";
+  if (mode === "shared") return "Shared session";
+  if (mode === "pool") return `Connection pool, max ${profile.options?.pool_size ?? 4}`;
+  return "Independent session";
 }
 
 function inspectionKey(item: Inspection) {

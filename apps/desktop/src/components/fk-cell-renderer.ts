@@ -1,5 +1,6 @@
 import {
   GridCellKind,
+  getMiddleCenterBias,
   type CustomCell,
   type CustomRenderer,
   type GridCell,
@@ -24,10 +25,9 @@ export interface ButtonRect {
 }
 
 const BUTTON_SIZE = 18;
-const BUTTON_RIGHT_MARGIN = 4;
+const BUTTON_MARGIN = 4;
 const BUTTON_GAP = 6;
-const BUTTON_RADIUS = 4;
-const MIN_CELL_WIDTH = BUTTON_SIZE + BUTTON_RIGHT_MARGIN * 2;
+const MIN_CELL_WIDTH = BUTTON_SIZE + BUTTON_MARGIN * 2;
 
 export function isFkCell(cell: GridCell): cell is FkCell {
   if (cell.kind !== GridCellKind.Custom) return false;
@@ -35,10 +35,15 @@ export function isFkCell(cell: GridCell): cell is FkCell {
   return data?.kind === "foreign-key";
 }
 
-export function fkButtonRect(cellWidth: number, cellHeight: number): ButtonRect | null {
+/** The button sits opposite the text, so values line up with the other columns. */
+export function fkButtonRect(
+  cellWidth: number,
+  cellHeight: number,
+  align: FkCellData["align"],
+): ButtonRect | null {
   if (cellWidth < MIN_CELL_WIDTH || cellHeight < BUTTON_SIZE) return null;
   return {
-    x: cellWidth - BUTTON_RIGHT_MARGIN - BUTTON_SIZE,
+    x: align === "right" ? BUTTON_MARGIN : cellWidth - BUTTON_MARGIN - BUTTON_SIZE,
     y: Math.round((cellHeight - BUTTON_SIZE) / 2),
     width: BUTTON_SIZE,
     height: BUTTON_SIZE,
@@ -50,8 +55,9 @@ export function isPointInFkButton(
   localY: number,
   cellWidth: number,
   cellHeight: number,
+  align: FkCellData["align"],
 ): boolean {
-  const button = fkButtonRect(cellWidth, cellHeight);
+  const button = fkButtonRect(cellWidth, cellHeight, align);
   if (!button) return false;
   return (
     localX >= button.x &&
@@ -78,28 +84,6 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxWidth: num
     }
   }
   return low > 0 ? `${text.slice(0, low)}${ellipsis}` : ellipsis;
-}
-
-function traceRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  radius: number,
-) {
-  const r = Math.min(radius, width / 2, height / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + width - r, y);
-  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
-  ctx.lineTo(x + width, y + height - r);
-  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
-  ctx.lineTo(x + r, y + height);
-  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
 }
 
 function drawArrowUpRightIcon(
@@ -134,10 +118,11 @@ export const fkCellRenderer: CustomRenderer<FkCell> = {
   draw(args, cell) {
     const { ctx, theme, rect, hoverAmount, hoverX, hoverY, overrideCursor } = args;
     const { displayData, align } = cell.data;
-    const button = fkButtonRect(rect.width, rect.height);
+    const button = fkButtonRect(rect.width, rect.height, align);
     const pad = theme.cellHorizontalPadding;
-    const textLeft = rect.x + pad;
-    const textRight = button ? rect.x + button.x - BUTTON_GAP : rect.x + rect.width - pad;
+    const reserved = button ? BUTTON_MARGIN + BUTTON_SIZE + BUTTON_GAP : pad;
+    const textLeft = rect.x + (align === "right" ? reserved : pad);
+    const textRight = rect.x + rect.width - (align === "right" ? pad : reserved);
     const maxTextWidth = Math.max(0, textRight - textLeft);
 
     if (maxTextWidth > 0 && displayData) {
@@ -147,7 +132,15 @@ export const fkCellRenderer: CustomRenderer<FkCell> = {
       ctx.textBaseline = "middle";
       const rendered = truncateText(ctx, displayData, maxTextWidth);
       if (rendered) {
-        const textY = rect.y + rect.height / 2;
+        const textY = rect.y + rect.height / 2 + getMiddleCenterBias(ctx, theme);
+        const textWidth = ctx.measureText(rendered).width;
+        const underlineX = align === "right" ? textRight - textWidth : textLeft;
+        ctx.strokeStyle = theme.linkColor;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(underlineX, Math.round(rect.y + rect.height / 2) + 7.5);
+        ctx.lineTo(underlineX + textWidth, Math.round(rect.y + rect.height / 2) + 7.5);
+        ctx.stroke();
         if (align === "right") {
           ctx.textAlign = "right";
           ctx.fillText(rendered, textRight, textY);
@@ -164,33 +157,26 @@ export const fkCellRenderer: CustomRenderer<FkCell> = {
     const buttonHovered =
       hoverX !== undefined &&
       hoverY !== undefined &&
-      isPointInFkButton(hoverX, hoverY, rect.width, rect.height);
+      isPointInFkButton(hoverX, hoverY, rect.width, rect.height, align);
     if (buttonHovered) {
       overrideCursor?.("pointer");
     }
 
+    // At rest the underline marks the link. The button shows up with the pointer.
+    if (hoverAmount <= 0 && !buttonHovered) return;
     const bx = rect.x + button.x;
     const by = rect.y + button.y;
-
     ctx.save();
-    traceRoundedRect(ctx, bx + 0.5, by + 0.5, button.width - 1, button.height - 1, BUTTON_RADIUS);
-    ctx.fillStyle = buttonHovered
-      ? theme.accentLight
-      : hoverAmount > 0
-        ? theme.bgHeaderHovered
-        : theme.bgCellMedium;
-    ctx.fill();
-    ctx.strokeStyle = buttonHovered ? theme.linkColor : theme.borderColor;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
-
+    ctx.globalAlpha = buttonHovered ? 1 : hoverAmount;
+    ctx.fillStyle = buttonHovered ? theme.linkColor : theme.bgHeader;
+    ctx.fillRect(bx, by, button.width, button.height);
     drawArrowUpRightIcon(
       ctx,
       bx + button.width / 2,
       by + button.height / 2,
-      buttonHovered || hoverAmount > 0 ? theme.linkColor : theme.textMedium,
+      buttonHovered ? theme.accentFg : theme.textDark,
     );
+    ctx.restore();
   },
   measure(ctx, cell, theme) {
     return (

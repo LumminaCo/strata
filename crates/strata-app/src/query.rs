@@ -454,7 +454,7 @@ impl AppService {
                     duration_ms: elapsed_ms(started),
                     rows,
                     status,
-                    error: None,
+                    error: history_error(&run, &recorded_sql),
                 })
                 .await
                 .is_err()
@@ -910,6 +910,22 @@ fn ident_matches(left: &str, right: &str, _dialect: Dialect) -> bool {
     left.eq_ignore_ascii_case(right)
 }
 
+/// The stored reason a run failed. A database error can quote the statement it rejects, so runs
+/// whose SQL was withheld from history withhold their error too.
+fn history_error(run: &Result<()>, recorded_sql: &[String]) -> Option<String> {
+    match run {
+        Ok(()) | Err(CoreError::Cancelled) => None,
+        Err(_)
+            if recorded_sql
+                .iter()
+                .any(|sql| sql == strata_sql::CREDENTIAL_SQL_OMITTED) =>
+        {
+            None
+        }
+        Err(error) => Some(error.to_string()),
+    }
+}
+
 fn check_cancel(cancel: &CancellationToken) -> Result<()> {
     if cancel.is_cancelled() {
         Err(CoreError::Cancelled)
@@ -940,6 +956,27 @@ fn slice(text: &str, start: u32, end: u32) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_keeps_failures_without_leaking_credential_statements() {
+        let failed = || {
+            Err(CoreError::Config {
+                message: "near 'hunter2'".into(),
+            })
+        };
+        let plain = ["SELECT 1".to_owned()];
+        let credential = [
+            strata_sql::history_sql("ALTER ROLE app PASSWORD 'hunter2'").to_owned(),
+            "SELECT 1".to_owned(),
+        ];
+        assert_eq!(
+            history_error(&failed(), &plain).as_deref(),
+            Some("Invalid configuration: near 'hunter2'")
+        );
+        assert_eq!(history_error(&failed(), &credential), None);
+        assert_eq!(history_error(&Ok(()), &plain), None);
+        assert_eq!(history_error(&Err(CoreError::Cancelled), &plain), None);
+    }
 
     #[test]
     fn plans_utf16_selections_and_requires_mutation_confirmation() {

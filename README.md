@@ -31,7 +31,7 @@ Set `COMPOSE_PROFILES=legacy` to include Oracle 11g. Use Oracle fixture password
 
 ## Working with SQL
 
-Use Ctrl+Enter for the current statement, Ctrl+Shift+Enter to open the statement's results in a new result tab, Alt+X for the script, and Ctrl+. to stop. On macOS, Cmd replaces Ctrl. Ctrl+Click opens a dedicated Schema tab. Ctrl+Shift+Click opens a pinned table inspector. Ctrl+K opens the catalog palette. Ctrl+O opens a SQL file in a tab, Ctrl+S saves it (overwriting its linked file once saved), and Ctrl+Shift+S saves to a new file.
+Use Ctrl+Enter for the current statement, Ctrl+Shift+Enter to open the statement's results in a new result tab, Alt+X for the script, and Ctrl+. to stop. On macOS, Cmd replaces Ctrl. Ctrl+Click opens a dedicated Schema tab. Ctrl+Shift+Click opens a pinned table inspector. Ctrl+K searches tables, open tabs, pinned queries, and commands. Ctrl+O opens a SQL file in a tab, Ctrl+S saves it (overwriting its linked file once saved), and Ctrl+Shift+S saves to a new file.
 
 Session controls let you choose auto-commit or enter manual mode. Strata prompts before closing a tab or native window with an open manual transaction. Read-only profiles reject writes and production profiles ask before potentially mutating statements. Settings persist in `config.toml`.
 
@@ -67,7 +67,7 @@ macOS bundles use ad-hoc signing. After verifying that the bundle came from Lumm
 
 ### In-app updates
 
-Signed release builds check for updates at startup and periodically while open. When a release is available, click **Update** in the toolbar to save the workspace, download and verify the release, install it, and reopen Strata. Wait for running queries to finish and commit or roll back any open transactions before updating. Debian may prompt for administrator access.
+Signed release builds check for updates at startup and periodically while open. When a release is available, click **Update** in the header to save the workspace, download and verify the release, install it, and reopen Strata. Wait for running queries to finish and commit or roll back any open transactions before updating. Debian may prompt for administrator access.
 
 To enable signed releases, create a Tauri updater key with `cargo tauri signer generate --write-keys /path/to/strata.key`. In the source repository's Actions settings, configure these variables and secrets.
 
@@ -107,6 +107,6 @@ Example configuration for a client that accepts `mcpServers`:
 }
 ```
 
-**Agent activity** shows tool calls and decisions. Reads accept one classified statement, restrict callable routines, and enforce a row limit and timeout. **Read and write** enables writes for a non-production profile. Each tool call creates an audit record.
+**Activity** shows your queries and every agent call with its decision. Reads accept one classified statement, restrict callable routines, and enforce a row limit and timeout. **Read and write** enables writes for a non-production profile. Each tool call creates an audit record.
 
 See [the progress log](docs/PROGRESS.md) for the acceptance checklist and [the smoke checklist](docs/SMOKE.md) for verification steps.

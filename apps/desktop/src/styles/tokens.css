@@ -1,79 +1,103 @@
+/*
+ * Lummina palette. These nine values are the only colors in Strata: every other tone is one of
+ * them mixed with another, so light, dark and environment states always stay in the family.
+ */
 :root {
   color-scheme: light;
 
-  --brand-blue: #3769d4;
-  --brand-ink: #2954ad;
-  --brand-navy: #173c6a;
-  --brand-frost: #eaf2ff;
+  --noche: #1c1712;
+  --noche-2: #2a221a;
+  --terracota: #d4622a;
+  --oro: #e8a832;
+  --crema: #faf6f0;
+  --crema-2: #f0e9df;
+  --linea: #e3dace;
+  --arena: #6b655d;
+  --arena-claro: #c4bdb4;
 
-  --background: #ffffff;
-  --surface: #f5f8fc;
-  --foreground: #18243a;
-  --muted: #edf2f8;
-  --muted-foreground: #52627a;
-  --popover: var(--background);
-  --scrim: #18243a33;
-  --border: #dbe3ef;
-  --input: #7b8ba3;
+  --background: var(--crema);
+  --surface: var(--crema-2);
+  --foreground: var(--noche);
+  --muted: var(--crema-2);
+  --muted-foreground: var(--arena);
+  --popover: var(--crema);
+  --float: color-mix(in srgb, var(--crema) 40%, white);
+  --float-line: var(--noche);
+  --scrim: color-mix(in srgb, var(--noche) 52%, transparent);
+  --border: var(--linea);
+  --input: color-mix(in srgb, var(--arena) 75%, transparent);
+  --rule: var(--noche);
 
-  --primary: var(--brand-ink);
-  --primary-hover: #21458f;
-  --primary-foreground: #ffffff;
-  --ring: var(--brand-blue);
-  --accent: #e5eeff;
-  --accent-foreground: #234a9c;
-  --selection: #a8cbff;
+  --primary: var(--noche);
+  --primary-hover: color-mix(in srgb, var(--noche) 86%, var(--crema));
+  --primary-foreground: var(--crema);
+  --ring: var(--terracota);
+  --accent: var(--crema-2);
+  --accent-foreground: var(--noche);
+  --highlight: color-mix(in srgb, var(--oro) 24%, transparent);
+  --marker: var(--terracota);
 
-  --env-dev: #176446;
-  --env-staging: #805200;
-  --env-prod: #ad273c;
-  --destructive: #b12b3b;
+  /* Terracota is too light for small text on Crema, so alerts use a darkened mix. */
+  --destructive: color-mix(in srgb, var(--terracota) 72%, var(--noche));
+  --danger: var(--terracota);
+  --danger-hover: color-mix(in srgb, var(--terracota) 88%, var(--noche));
+  --danger-foreground: var(--noche);
 
-  --db-postgres: #336791;
-  --db-sqlserver: #c4531a;
-  --db-oracle: #c73626;
+  --env-dev: var(--linea);
+  --env-staging: var(--oro);
+  --env-prod: var(--terracota);
 
-  --syntax-keyword: #6441a1;
-  --syntax-string: #1d6447;
-  --syntax-number: #93501d;
-  --syntax-comment: var(--muted-foreground);
+  /* The bar where statements run. Staging and production override it in workspace.css. */
+  --ground: var(--surface);
+  --ground-foreground: var(--foreground);
+  --ground-muted: var(--muted-foreground);
+  --ground-line: var(--border);
+  --ground-hover: color-mix(in srgb, var(--noche) 7%, transparent);
+  --ground-action: var(--primary);
+  --ground-action-foreground: var(--primary-foreground);
+
+  --syntax-keyword: var(--noche);
+  --syntax-string: color-mix(in srgb, var(--terracota) 72%, var(--noche));
+  --syntax-number: color-mix(in srgb, var(--oro) 52%, var(--noche));
+  --syntax-comment: var(--arena);
   --syntax-identifier: var(--foreground);
-  --syntax-function: var(--accent-foreground);
+  --syntax-function: var(--foreground);
 
   --card: var(--background);
   --card-foreground: var(--foreground);
   --popover-foreground: var(--foreground);
   --secondary: var(--muted);
   --secondary-foreground: var(--foreground);
-  --sidebar: var(--surface);
-  --sidebar-foreground: var(--foreground);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--accent);
-  --sidebar-accent-foreground: var(--accent-foreground);
-  --sidebar-border: var(--border);
-  --sidebar-ring: var(--ring);
+  --sidebar: var(--noche);
+  --sidebar-foreground: var(--crema);
+  --sidebar-primary: var(--oro);
+  --sidebar-primary-foreground: var(--noche);
+  --sidebar-accent: var(--noche-2);
+  --sidebar-accent-foreground: var(--crema);
+  --sidebar-border: color-mix(in srgb, var(--crema) 14%, var(--noche));
+  --sidebar-ring: var(--oro);
 
-  --workspace-accent: var(--accent-foreground);
-  --accent-surface: var(--accent);
-  --tab-unsaved-dot: #ffffff;
-  --tab-unsaved-dot-ring: var(--muted-foreground);
   --grid-header: var(--surface);
-  --grid-stripe: var(--surface);
-  --grid-selection: var(--accent);
+  --grid-selection: var(--highlight);
   --grid-null: var(--muted-foreground);
-  --editor-active-line: #18243a0a;
-  --editor-statement: #3769d412;
+  --editor-active-line: color-mix(in srgb, var(--noche) 4%, transparent);
+  --editor-statement: color-mix(in srgb, var(--oro) 7%, transparent);
+  --editor-statement-edge: var(--noche);
+  --selection: color-mix(in srgb, var(--oro) 40%, transparent);
   --editor-selection: var(--selection);
-  --editor-selection-inactive: #d3e0f4;
-  --editor-caret: var(--foreground);
+  --editor-selection-inactive: color-mix(in srgb, var(--oro) 20%, transparent);
+  --editor-caret: var(--terracota);
 
-  --ui-font: system-ui, sans-serif;
-  --editor-font: "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --display-font: "Bitter Variable", Georgia, serif;
+  --ui-font: "DM Sans Variable", system-ui, sans-serif;
+  --editor-font: "JetBrains Mono Variable", "Cascadia Mono", Menlo, Consolas, monospace;
   --font-size-caption: 11px;
   --font-size-label: 12px;
   --font-size-ui: 13px;
-  --font-size-title: 15px;
+  --font-size-name: 15px;
+  --font-size-title: 18px;
+  --font-size-dialog: 26px;
+  --font-size-display: 34px;
   --leading-ui: 1.45;
   --leading-editor: 1.65;
 
@@ -82,51 +106,65 @@
   --space-2: calc(var(--space-unit) * 2);
   --space-3: calc(var(--space-unit) * 3);
   --space-4: calc(var(--space-unit) * 4);
-  --radius: 0.375rem;
+  --radius: 0rem;
   --motion-fast: 100ms;
-  --elevation-popover: 0 2px 4px #14233c12, 0 8px 24px #14233c1f;
+  --elevation-popover: none;
 }
 
 :root.dark {
   color-scheme: dark;
 
-  --background: #101827;
-  --surface: #151f31;
-  --foreground: #edf3fc;
-  --muted: #1f2d44;
-  --muted-foreground: #a7b5ca;
-  --popover: #1b2940;
-  --scrim: #06091099;
-  --border: #2b3b54;
-  --input: #69809e;
+  --background: var(--noche);
+  --surface: var(--noche-2);
+  --foreground: var(--crema);
+  --muted: var(--noche-2);
+  --muted-foreground: var(--arena-claro);
+  --popover: var(--noche);
+  --float: var(--noche-2);
+  --float-line: color-mix(in srgb, var(--crema) 28%, var(--noche));
+  --border: color-mix(in srgb, var(--crema) 14%, var(--noche));
+  --input: color-mix(in srgb, var(--arena-claro) 55%, transparent);
+  --rule: color-mix(in srgb, var(--crema) 55%, var(--noche));
 
-  --primary: #9ab7ff;
-  --primary-hover: #b6caff;
-  --primary-foreground: #102045;
-  --ring: #a2bdff;
-  --accent: #233a66;
-  --accent-foreground: #b8ccff;
-  --selection: #2b56a3;
+  --primary: var(--oro);
+  --primary-hover: color-mix(in srgb, var(--oro) 86%, var(--crema));
+  --primary-foreground: var(--noche);
+  --ring: var(--oro);
+  --accent: color-mix(in srgb, var(--crema) 11%, var(--noche-2));
+  --accent-foreground: var(--crema);
+  --highlight: color-mix(in srgb, var(--oro) 22%, transparent);
 
-  --editor-active-line: #edf3fc0d;
-  --editor-statement: #7aa2ff14;
-  --editor-selection-inactive: #223a63;
+  --destructive: color-mix(in srgb, var(--terracota) 72%, var(--crema));
+  --env-dev: color-mix(in srgb, var(--crema) 24%, var(--noche));
+  --ground-hover: color-mix(in srgb, var(--crema) 9%, transparent);
 
-  --env-dev: #86d5ad;
-  --env-staging: #f0c46b;
-  --env-prod: #ff9aa9;
-  --destructive: #ff9da9;
+  --syntax-keyword: var(--oro);
+  --syntax-string: color-mix(in srgb, var(--terracota) 62%, var(--crema));
+  --syntax-number: color-mix(in srgb, var(--oro) 45%, var(--crema));
+  --syntax-comment: color-mix(in srgb, var(--arena-claro) 78%, var(--noche));
 
-  --db-postgres: #72aee6;
-  --db-sqlserver: #f29954;
-  --db-oracle: #ff6b5b;
+  --editor-active-line: color-mix(in srgb, var(--crema) 5%, transparent);
+  --editor-statement: color-mix(in srgb, var(--oro) 6%, transparent);
+  --editor-statement-edge: var(--oro);
+  --selection: color-mix(in srgb, var(--oro) 32%, transparent);
+  --editor-selection-inactive: color-mix(in srgb, var(--oro) 16%, transparent);
+}
 
-  --syntax-keyword: #ccafff;
-  --syntax-string: #94d9a9;
-  --syntax-number: #f1b688;
+/* Header, explorer and settings navigation stay on Noche in both themes. */
+.on-noche {
+  --background: var(--noche);
+  --foreground: var(--crema);
+  --muted: var(--noche-2);
+  --muted-foreground: var(--arena-claro);
+  --border: var(--sidebar-border);
+  --input: color-mix(in srgb, var(--crema) 26%, transparent);
+  --ring: var(--oro);
+  --accent: var(--noche-2);
+  --accent-foreground: var(--crema);
+  --primary: var(--oro);
+  --primary-foreground: var(--noche);
+  --destructive: color-mix(in srgb, var(--terracota) 72%, var(--crema));
 
-  --tab-unsaved-dot: #ffffff;
-  --tab-unsaved-dot-ring: transparent;
-
-  --elevation-popover: 0 2px 4px #0609104d, 0 8px 24px #06091073;
+  background: var(--background);
+  color: var(--foreground);
 }

@@ -20,10 +20,11 @@ function parseTokens(css: string, selector: ":root" | ":root.dark"): Record<stri
   return tokens;
 }
 
-function isTranslucentHex(color: string | undefined): boolean {
-  if (!color || !/^#[0-9a-f]{8}$/i.test(color)) return false;
-  const alpha = parseInt(color.slice(7, 9), 16);
-  return alpha > 0 && alpha < 0x40;
+function isTranslucentMix(color: string | undefined): boolean {
+  const alpha = color?.match(
+    /^color-mix\(in srgb, var\(--[a-z0-9-]+\) (\d+)%, transparent\)$/,
+  )?.[1];
+  return alpha !== undefined && Number(alpha) > 0 && Number(alpha) < 25;
 }
 
 test("styles CodeMirror caret and focused/unfocused selection explicitly", () => {
@@ -53,12 +54,12 @@ test("keeps active line and statement tints translucent and distinct from select
   const light = parseTokens(css, ":root");
   const dark = parseTokens(css, ":root.dark");
 
-  expect(light["--editor-caret"]).toBe("var(--foreground)");
+  expect(light["--editor-caret"]).toBe("var(--terracota)");
   expect(light["--editor-selection"]).toBe("var(--selection)");
 
   for (const theme of [light, dark]) {
-    expect(isTranslucentHex(theme["--editor-active-line"])).toBe(true);
-    expect(isTranslucentHex(theme["--editor-statement"])).toBe(true);
+    expect(isTranslucentMix(theme["--editor-active-line"])).toBe(true);
+    expect(isTranslucentMix(theme["--editor-statement"])).toBe(true);
     expect(theme["--selection"]).not.toBe(theme["--accent"]);
     expect(theme["--selection"]).not.toBe(theme["--editor-active-line"]);
     expect(theme["--selection"]).not.toBe(theme["--editor-statement"]);
@@ -96,15 +97,15 @@ test("styles autocomplete tooltips with theme tokens so light and dark modes sta
     .join("\n");
 
   expect(css).toContain(
-    ".cm-editor .cm-tooltip {background-color: var(--popover); color: var(--popover-foreground);",
+    ".cm-editor .cm-tooltip {background-color: var(--float); color: var(--popover-foreground);",
   );
   expect(css).toContain(
     ".cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {background: var(--accent); color: var(--accent-foreground);}",
   );
   expect(css).toContain(
-    ".cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {padding: 3px 8px; border-radius: calc(var(--radius) * 0.6); color: var(--popover-foreground);",
+    ".cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {padding: 4px 10px; color: var(--popover-foreground);",
   );
   expect(css).toContain(
-    ".cm-editor .cm-tooltip.cm-completionInfo {background-color: var(--popover);",
+    ".cm-editor .cm-tooltip.cm-completionInfo {background-color: var(--float);",
   );
 });

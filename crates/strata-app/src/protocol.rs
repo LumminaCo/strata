@@ -466,6 +466,7 @@ pub struct HistoryItem {
     pub duration_ms: u32,
     pub rows: u32,
     pub status: String,
+    pub error: Option<String>,
 }
 
 impl From<strata_store::HistoryRecord> for HistoryItem {
@@ -479,6 +480,7 @@ impl From<strata_store::HistoryRecord> for HistoryItem {
             duration_ms: record.entry.duration_ms,
             rows: record.entry.rows,
             status: record.entry.status.as_str().into(),
+            error: record.entry.error,
         }
     }
 }

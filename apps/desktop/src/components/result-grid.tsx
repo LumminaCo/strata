@@ -14,7 +14,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Select } from "@/components/ui/select";
 import {
   computeRowIndices,
-  formatSortHeader,
   removeColumnSort,
   setColumnSort,
   toggleColumnSort,
@@ -23,10 +22,11 @@ import {
 } from "@/features/result-query";
 import { errorMessage } from "@/ipc/client";
 import type { Cell, ColumnMeta, RunMode, Target } from "@/ipc/bindings/protocol";
-import { gridTheme } from "@/theme/glide";
+import { gridHeaderFont, gridTheme } from "@/theme/glide";
 
 import { fkCellRenderer, isPointInFkButton } from "./fk-cell-renderer";
 import { MAX_RICH_COPY_CELLS, selectedCells, toTsv } from "./grid-copy";
+import { columnWidth, headerPainter, numericKinds } from "./grid-header";
 import { summarizeSelection, type NumericAggregateSummary } from "./numeric-aggregate";
 
 export interface ResultCacheInfo {
@@ -53,7 +53,6 @@ export interface ResultSet {
   sourceQuery?: ResultSourceQuery;
 }
 
-const numeric = new Set(["int", "float", "decimal"]);
 const customRenderers = [fkCellRenderer];
 
 interface HeaderMenuState {
@@ -106,7 +105,17 @@ export function ResultGrid({
   const menuRef = useRef<HTMLDivElement>(null);
   const visible = useRef<Rectangle | null>(null);
   const [theme, setTheme] = useState(gridTheme);
-  useEffect(() => setTheme(gridTheme()), [themeVersion]);
+  useEffect(() => {
+    setTheme(gridTheme());
+    // A canvas does not repaint by itself when the bundled fonts finish loading.
+    let current = true;
+    void document.fonts.ready.then(() => {
+      if (current) setTheme(gridTheme());
+    });
+    return () => {
+      current = false;
+    };
+  }, [themeVersion]);
 
   const sorts = controlledSorts ?? internalSorts;
   const updateSorts = useCallback(
@@ -139,18 +148,45 @@ export function ResultGrid({
     };
   }, [headerMenu]);
 
+  const linked = !!onFollowForeignKey;
+  // Sized once per result from its first rows, so columns do not move while more arrive.
+  const measured = useRef<{ id: string; widths: number[] }>(undefined);
+  if (
+    measured.current?.id !== result.id ||
+    measured.current.widths.length !== result.columns.length
+  )
+    measured.current = {
+      id: result.id,
+      widths: result.columns.map((column, index) =>
+        columnWidth(
+          column,
+          result.rows.slice(0, 40).map((row) => row[index] ?? null),
+          linked && !!column.foreign_key,
+        ),
+      ),
+    };
+  const initialWidths = measured.current.widths;
   const columns = useMemo(
     () =>
       result.columns.map((column, index) => {
-        const fkExtra = onFollowForeignKey && column.foreign_key ? 24 : 0;
+        const priority = sorts.findIndex((rule) => rule.column === index);
+        const arrow = sorts[priority]?.descending ? "↓" : "↑";
         return {
           id: String(index),
-          title: formatSortHeader(column.name, sorts, index),
-          width:
-            widths[index] ?? Math.min(360, Math.max(115, column.name.length * 9 + 34 + fkExtra)),
+          // The header is painted by drawHeader; the title is what screen readers get.
+          title:
+            priority < 0
+              ? column.name
+              : `${column.name} ${arrow}${sorts.length > 1 ? priority + 1 : ""}`,
+          width: widths[index] ?? initialWidths[index] ?? 120,
         };
       }),
-    [onFollowForeignKey, result.columns, sorts, widths],
+    [initialWidths, result.columns, sorts, widths],
+  );
+  const drawHeader = useMemo(
+    () => headerPainter({ columns: result.columns, sorts, linked, font: gridHeaderFont() }),
+    // The font variable only changes with the theme.
+    [linked, result.columns, sorts, theme],
   );
 
   const { indices: rowIndices, activeFilterCount } = useMemo(
@@ -168,7 +204,7 @@ export function ResultGrid({
       const columnMeta = result.columns[column];
       const value = result.rows[rowIndices?.[row] ?? row]?.[column] ?? null;
       const displayData = value === null ? "NULL" : String(value);
-      const align = numeric.has(columnMeta?.kind ?? "") ? "right" : "left";
+      const align = numericKinds.has(columnMeta?.kind ?? "") ? "right" : "left";
       if (onFollowForeignKey && columnMeta?.foreign_key && value !== null) {
         return {
           kind: GridCellKind.Custom,
@@ -192,7 +228,7 @@ export function ResultGrid({
         allowOverlay: false,
         contentAlign: align,
         ...(value === null
-          ? { themeOverride: { textDark: theme.textLight, baseFontStyle: "italic 12px" } }
+          ? { themeOverride: { textDark: theme.textLight, baseFontStyle: "italic 12.5px" } }
           : {}),
       };
     },
@@ -328,9 +364,10 @@ export function ResultGrid({
         height="100%"
         columns={columns}
         rows={rows}
-        rowHeight={25}
-        headerHeight={29}
-        rowMarkers={{ kind: "both", width: 58 }}
+        rowHeight={26}
+        headerHeight={32}
+        rowMarkers={{ kind: "both", width: 48 }}
+        drawHeader={drawHeader}
         getCellContent={getCell}
         customRenderers={customRenderers}
         getCellsForSelection={true}
@@ -360,6 +397,7 @@ export function ResultGrid({
               event.localEventY,
               event.bounds.width,
               event.bounds.height,
+              numericKinds.has(columnMeta.kind) ? "right" : "left",
             )
           ) {
             event.preventDefault();
@@ -415,7 +453,6 @@ export function ResultGrid({
             y: Math.max(4, Math.min(rawY, maxY)),
           });
         }}
-        getRowThemeOverride={(row) => (row % 2 ? { bgCell: theme.bgCellMedium } : undefined)}
       />
       {headerMenu && menuColumn && (
         <div

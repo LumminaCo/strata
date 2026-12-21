@@ -5,6 +5,7 @@ import {
   FileCode2,
   Maximize2,
   Pencil,
+  Pin,
   RotateCcw,
   X,
   Zap,
@@ -12,7 +13,6 @@ import {
 import { useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 
-import { DatabaseIcon } from "@/components/database-icon";
 import type { ResultSet } from "@/components/result-grid";
 import {
   AlertDialog,
@@ -33,10 +33,11 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { objectIcon } from "@/features/catalog-context-menu";
 import { MAX_TAB_TITLE_LENGTH } from "@/features/tab-order";
 import type { Inspection } from "@/features/table-inspector";
 import type { TabDragBindings } from "@/features/use-tab-drag";
-import type { Connection, SavedTab } from "@/ipc/bindings/protocol";
+import type { SavedTab } from "@/ipc/bindings/protocol";
 
 export type { TabDragBindings };
 
@@ -266,7 +267,6 @@ export function InlineTabRename({
 
 export interface ScriptTabItemProps {
   tab: SavedTab;
-  connection?: Connection;
   label: string;
   defaultLabel: string;
   active: boolean;
@@ -293,7 +293,6 @@ export interface ScriptTabItemProps {
 
 export function ScriptTabItem({
   tab,
-  connection,
   label,
   defaultLabel,
   active,
@@ -335,8 +334,7 @@ export function ScriptTabItem({
       >
         {renaming ? (
           <div className="query-tab-rename" role="tab" aria-selected={active}>
-            {unsaved && <span className="unsaved-dot" aria-hidden="true" />}
-            {connection ? <DatabaseIcon kind={connection.kind} /> : <FileCode2 />}
+            <FileCode2 />
             <InlineTabRename
               initialValue={tab.title ?? label}
               placeholder={defaultLabel}
@@ -344,7 +342,6 @@ export function ScriptTabItem({
               onCommit={onCommitRename}
               onCancel={onCancelRename}
             />
-            <span className="env-dot" data-env={connection?.env} data-color={connection?.color} />
           </div>
         ) : (
           <Button
@@ -364,21 +361,22 @@ export function ScriptTabItem({
               }
             }}
           >
-            {unsaved && <span className="unsaved-dot" aria-hidden="true" />}
-            {connection ? <DatabaseIcon kind={connection.kind} /> : <FileCode2 />}
+            <FileCode2 />
             <span className="tab-label">{label}</span>
             {unsaved && <span className="sr-only"> (unsaved)</span>}
-            <span className="env-dot" data-env={connection?.env} data-color={connection?.color} />
           </Button>
         )}
         <Button
           data-no-drag="true"
           variant="ghost"
           size="icon-xs"
+          className="tab-close"
           aria-label={`Close ${label}`}
           title={`Close tab (${closeShortcut})`}
           onClick={onClose}
         >
+          {/* An unsaved tab shows its dot until the pointer or focus reaches the button. */}
+          {unsaved && <span className="unsaved-dot" aria-hidden="true" />}
           <X />
         </Button>
       </ContextMenuTrigger>
@@ -466,6 +464,7 @@ export function SchemaTabItem({
   onCloseOthers,
 }: SchemaTabItemProps) {
   const label = `${item.object.schema}.${item.object.name}`;
+  const ObjectIcon = objectIcon(item.object.kind);
   const middleClickClose = useMiddleClickClose(onClose);
 
   return (
@@ -477,13 +476,14 @@ export function SchemaTabItem({
         {...middleClickClose}
       >
         <Button variant="ghost" role="tab" aria-selected={active} title={label} onClick={onSelect}>
-          <DatabaseIcon kind={item.connection.kind} />
+          <ObjectIcon />
           <span className="tab-label">{label}</span>
         </Button>
         <Button
           data-no-drag="true"
           variant="ghost"
           size="icon-xs"
+          className="tab-close"
           aria-label={`Close schema tab ${item.object.name}`}
           onClick={onClose}
         >
@@ -687,6 +687,7 @@ export function PinnedInspectionTabItem({
         {...middleClickClose}
       >
         <Button variant="ghost" role="tab" aria-selected={active} title={label} onClick={onSelect}>
+          <Pin aria-hidden="true" />
           <span className="tab-label">{label}</span>
         </Button>
       </ContextMenuTrigger>

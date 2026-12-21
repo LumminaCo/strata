@@ -28,7 +28,7 @@ import {
   resultTabLabel,
   scriptTabLabel,
 } from "@/features/tab-order";
-import type { Connection, SavedTab } from "@/ipc/bindings/protocol";
+import type { SavedTab } from "@/ipc/bindings/protocol";
 
 const idleDragProps: TabDragBindings = {
   ref: () => {},
@@ -38,28 +38,6 @@ const idleDragProps: TabDragBindings = {
   "data-dragging": undefined,
   "data-drop-position": undefined,
 };
-
-function sampleConnection(overrides: Partial<Connection> = {}): Connection {
-  return {
-    id: "conn-1",
-    name: "Analytics",
-    kind: "postgres",
-    env: "dev",
-    color: null,
-    folder: null,
-    host: "localhost",
-    port: 5432,
-    database: "pagila",
-    user: "strata",
-    secret: "prompt",
-    readOnly: false,
-    agentAccess: "none",
-    allowAgentDdl: false,
-    options: null,
-    tls: "prefer",
-    ...overrides,
-  };
-}
 
 function sampleTab(id: string, overrides: Partial<SavedTab> = {}): SavedTab {
   return {
@@ -231,13 +209,11 @@ describe("tab reordering helpers", () => {
 
 describe("tab control rendering", () => {
   it("renders script tab with custom title tooltip and inline rename input when renaming", () => {
-    const connection = sampleConnection();
     const tab = sampleTab("t1", { title: "Invoices" });
 
     const normalMarkup = renderToStaticMarkup(
       <ScriptTabItem
         tab={tab}
-        connection={connection}
         label="Invoices"
         defaultLabel="Analytics"
         active
@@ -270,7 +246,6 @@ describe("tab control rendering", () => {
     const renameMarkup = renderToStaticMarkup(
       <ScriptTabItem
         tab={tab}
-        connection={connection}
         label="Invoices"
         defaultLabel="Analytics"
         active
@@ -303,14 +278,12 @@ describe("tab control rendering", () => {
     expect(normalMarkup).not.toContain('data-unsaved="true"');
   });
 
-  it("renders a white unsaved dot on the left side of unsaved script tabs", () => {
-    const connection = sampleConnection();
+  it("marks unsaved script tabs with a dot", () => {
     const tab = sampleTab("t1", { title: "Invoices" });
 
     const unsavedMarkup = renderToStaticMarkup(
       <ScriptTabItem
         tab={tab}
-        connection={connection}
         label="Invoices"
         defaultLabel="Analytics"
         active
@@ -340,14 +313,9 @@ describe("tab control rendering", () => {
     expect(unsavedMarkup).toContain('title="Invoices (Analytics) · Unsaved"');
     expect(unsavedMarkup).toContain('<span class="unsaved-dot" aria-hidden="true"></span>');
     expect(unsavedMarkup).toContain('<span class="sr-only"> (unsaved)</span>');
-    expect(unsavedMarkup.indexOf('class="unsaved-dot"')).toBeLessThan(
-      unsavedMarkup.indexOf("db-icon"),
-    );
-
     const renamingUnsavedMarkup = renderToStaticMarkup(
       <ScriptTabItem
         tab={tab}
-        connection={connection}
         label="Invoices"
         defaultLabel="Analytics"
         active
@@ -374,9 +342,7 @@ describe("tab control rendering", () => {
     );
 
     expect(renamingUnsavedMarkup).toContain('data-unsaved="true"');
-    expect(renamingUnsavedMarkup.indexOf('class="unsaved-dot"')).toBeLessThan(
-      renamingUnsavedMarkup.indexOf("db-icon"),
-    );
+    expect(renamingUnsavedMarkup).toContain('class="unsaved-dot"');
 
     const linkedTab = sampleTab("t2", {
       title: "Invoices",
@@ -385,7 +351,6 @@ describe("tab control rendering", () => {
     const linkedMarkup = renderToStaticMarkup(
       <ScriptTabItem
         tab={linkedTab}
-        connection={connection}
         label="Invoices"
         defaultLabel="Analytics"
         active

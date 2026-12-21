@@ -393,6 +393,9 @@ fn contains_volatile_reference(sql: &str, tokens: &[lexer::Token]) -> bool {
     false
 }
 
+/// Stored in place of a statement that may carry credentials.
+pub const CREDENTIAL_SQL_OMITTED: &str = "-- Credential statement omitted";
+
 /// Credential statements are usable in the editor but are not durable history.
 pub fn history_sql(sql: &str) -> &str {
     let upper = sql.to_ascii_uppercase();
@@ -401,7 +404,7 @@ pub fn history_sql(sql: &str) -> &str {
         || upper.contains("CREDENTIAL")
         || upper.contains("SECRET")
     {
-        "-- Credential statement omitted"
+        CREDENTIAL_SQL_OMITTED
     } else {
         sql
     }

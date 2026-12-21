@@ -43,7 +43,7 @@ export function NumericAggregateBar({ summary, fn, onChangeFn }: NumericAggregat
     `AVG: ${summary.avg.display}`,
     `MIN: ${summary.min.display}`,
     `MAX: ${summary.max.display}`,
-    `(${summary.count.toLocaleString()} numeric ${summary.count === 1 ? "value" : "values"} — click to copy)`,
+    `(${summary.count.toLocaleString()} numeric ${summary.count === 1 ? "value" : "values"} . Click to copy)`,
   ].join(" · ");
 
   return (
@@ -53,8 +53,13 @@ export function NumericAggregateBar({ summary, fn, onChangeFn }: NumericAggregat
         aria-label="Aggregate function"
         value={fn}
         onValueChange={onChangeFn}
-        items={aggregateFunctions.map((item) => ({ value: item.id, label: item.label }))}
+        items={aggregateFunctions.map((item) => ({ value: item.id, label: item.name }))}
       />
+      {summary.count > 1 && (
+        <span className="status-aggregation-count" data-testid="numeric-aggregation-count">
+          of {summary.count.toLocaleString()} cells
+        </span>
+      )}
       <button
         type="button"
         className="status-aggregation-value"
@@ -66,11 +71,6 @@ export function NumericAggregateBar({ summary, fn, onChangeFn }: NumericAggregat
         <span data-testid="numeric-aggregation-value">{current.display}</span>
         {copied && <Check className="status-aggregation-copied" aria-hidden="true" />}
       </button>
-      {summary.count > 1 && (
-        <span className="status-aggregation-count" data-testid="numeric-aggregation-count">
-          ({summary.count.toLocaleString()})
-        </span>
-      )}
     </div>
   );
 }

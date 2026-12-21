@@ -69,11 +69,11 @@ test("renders filter chips, nested sort chips with priority controls, and clear 
   expect(html).toContain('aria-label="Move sort status later"');
   expect(html).toContain('aria-label="Move sort total earlier"');
   expect(html).toContain("Clear sort");
-  // Already sorted columns (status, total) are excluded from "+ Then by", leaving only id
-  expect(html).toContain("+ Then by: id<");
+  // Already sorted columns (status, total) are excluded from "Then by", leaving only id
+  expect(html).toContain("Then by: id<");
 });
 
-test("omits chips bar when no filters or sorts are active", () => {
+test("omits chips when no filters or sorts are active", () => {
   const html = renderToStaticMarkup(
     <ResultToolbar
       columns={columns}
@@ -91,7 +91,7 @@ test("omits chips bar when no filters or sorts are active", () => {
     />,
   );
 
-  expect(html).not.toContain("result-chips-bar");
+  expect(html).not.toContain("result-chip");
   expect(html).not.toContain("Clear sort");
-  expect(html).toContain("+ Sort by: id, status, total<");
+  expect(html).toContain("Sort by: id, status, total<");
 });

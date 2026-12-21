@@ -137,3 +137,10 @@ The following ranges use three fresh Strata processes and one local PostgreSQL s
 - macOS passed the 150 MB memory target. All three launches exceeded the 1 s editor and 100 ms first-row targets. The cost outside the measured navigation-to-editor interval was 1.27–2.99 s, including native startup and delivery of the measurement. [macOS build and measurement](https://github.com/LumminaCo/strata/actions/runs/44983790909)
 
 During a concurrent Windows cross-build, the Linux Debian test measured 971–1,715 ms to the editor and 63–142 ms to the first row. The interactive clean Windows checklist remains deferred.
+
+## Lummina redesign
+
+- The interface follows the Lummina design system. [DESIGN.md](DESIGN.md) describes it and [ADR 0007](adr/0007-lummina-design-and-bundled-fonts.md) records the decision.
+- Ctrl+K also searches open tabs, pinned queries, and commands. Table tabs have a Structure view with relations, columns, and indexes. Activity groups your queries and agent calls by day. Failed queries keep their error text.
+- Changing only the agent permissions of a connection keeps its sessions open.
+- Verified in Chromium against PostgreSQL 18 with the browser build, in light and dark, at 1440, 1120, and 720 px. The native windows and the performance measurements above have not been repeated.

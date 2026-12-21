@@ -8,6 +8,7 @@ export const editorThemeSpec = {
   ".cm-scroller": {
     fontFamily: "var(--editor-font)",
     fontSize: "var(--editor-font-size, var(--font-size-ui))",
+    fontVariantLigatures: "none",
     lineHeight: "var(--leading-editor)",
   },
   ".cm-content": { paddingBlock: "10px", caretColor: "var(--editor-caret)" },
@@ -17,17 +18,22 @@ export const editorThemeSpec = {
   },
   ".cm-line": { paddingInline: "10px" },
   ".cm-gutters": {
-    background: "var(--surface)",
-    color: "var(--muted-foreground)",
-    borderColor: "var(--border)",
+    background: "var(--background)",
+    color: "color-mix(in srgb, var(--muted-foreground) 80%, transparent)",
+    border: "0",
   },
-  ".cm-lineNumbers .cm-gutterElement": { paddingInline: "10px 6px" },
+  ".cm-lineNumbers .cm-gutterElement": { paddingInline: "12px 6px", fontSize: "0.9em" },
   ".cm-activeLine": { backgroundColor: "var(--editor-active-line)" },
   ".cm-activeLineGutter": {
     backgroundColor: "var(--editor-active-line)",
     color: "var(--foreground)",
+    fontWeight: "600",
   },
   ".cm-statement": { backgroundColor: "var(--editor-statement)" },
+  // The bracket beside the statement that Run will execute.
+  ".cm-lineNumbers .cm-statement": {
+    boxShadow: "inset 3px 0 var(--editor-statement-edge)",
+  },
   "& .cm-selectionBackground": {
     backgroundColor: "var(--editor-selection-inactive)",
   },
@@ -47,34 +53,36 @@ export const editorThemeSpec = {
     background: "var(--background)",
     borderColor: "var(--border)",
   },
-  ".cm-diagnostic-error": { borderColor: "var(--destructive)" },
+  ".cm-diagnostic-error": { borderColor: "var(--marker)" },
+  ".cm-lintRange-error": {
+    backgroundImage: "none",
+    textDecoration: "underline wavy var(--marker) 1.5px",
+    textUnderlineOffset: "4px",
+  },
   "&.cm-editor .cm-tooltip": {
-    backgroundColor: "var(--popover)",
+    backgroundColor: "var(--float)",
     color: "var(--popover-foreground)",
-    border: "1px solid var(--border)",
-    borderRadius: "var(--radius)",
-    boxShadow: "var(--elevation-popover)",
+    border: "1px solid var(--float-line)",
   },
   "&.cm-editor .cm-tooltip-section:not(:first-child)": {
     borderTop: "1px solid var(--border)",
   },
   "&.cm-editor .cm-tooltip .cm-tooltip-arrow:before": {
-    borderTopColor: "var(--border)",
-    borderBottomColor: "var(--border)",
+    borderTopColor: "var(--float-line)",
+    borderBottomColor: "var(--float-line)",
   },
   "&.cm-editor .cm-tooltip .cm-tooltip-arrow:after": {
-    borderTopColor: "var(--popover)",
-    borderBottomColor: "var(--popover)",
+    borderTopColor: "var(--float)",
+    borderBottomColor: "var(--float)",
   },
   "&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul": {
     fontFamily: "var(--editor-font)",
     fontSize: "var(--font-size-label)",
-    padding: "4px",
+    padding: "4px 0",
     maxHeight: "14em",
   },
   "&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li": {
-    padding: "3px 8px",
-    borderRadius: "calc(var(--radius) * 0.6)",
+    padding: "4px 10px",
     color: "var(--popover-foreground)",
     lineHeight: "1.45",
   },
@@ -93,8 +101,8 @@ export const editorThemeSpec = {
   },
   "&.cm-editor .cm-completionMatchedText": {
     textDecoration: "none",
-    fontWeight: "600",
-    color: "var(--workspace-accent)",
+    fontWeight: "700",
+    backgroundColor: "var(--highlight)",
   },
   "&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionMatchedText":
     {
@@ -115,11 +123,9 @@ export const editorThemeSpec = {
       opacity: "0.85",
     },
   "&.cm-editor .cm-tooltip.cm-completionInfo": {
-    backgroundColor: "var(--popover)",
+    backgroundColor: "var(--float)",
     color: "var(--popover-foreground)",
-    border: "1px solid var(--border)",
-    borderRadius: "var(--radius)",
-    boxShadow: "var(--elevation-popover)",
+    border: "1px solid var(--float-line)",
   },
 } as const;
 
@@ -127,7 +133,11 @@ export const editorTheme = [
   EditorView.theme(editorThemeSpec),
   syntaxHighlighting(
     HighlightStyle.define([
-      { tag: [tags.keyword, tags.operatorKeyword, tags.typeName], color: "var(--syntax-keyword)" },
+      {
+        tag: [tags.keyword, tags.operatorKeyword, tags.typeName],
+        color: "var(--syntax-keyword)",
+        fontWeight: "700",
+      },
       { tag: tags.string, color: "var(--syntax-string)" },
       { tag: [tags.number, tags.bool, tags.null], color: "var(--syntax-number)" },
       { tag: tags.comment, color: "var(--syntax-comment)", fontStyle: "italic" },

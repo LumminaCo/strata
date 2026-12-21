@@ -1,6 +1,7 @@
-import { AlertCircle, ArrowUpRight, CheckCircle2, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { EnvironmentTag } from "@/components/brand";
 import { DatabaseIcon } from "@/components/database-icon";
 import { Button } from "@/components/ui/button";
 import type { Connection, RunMode } from "@/ipc/bindings/protocol";
@@ -12,7 +13,6 @@ export interface QueryCompletion {
   connectionName: string;
   connectionKind: Connection["kind"];
   connectionEnv: Connection["env"];
-  connectionColor?: string | null;
   database?: string;
   mode: RunMode;
   status: "success" | "error";
@@ -79,7 +79,7 @@ export function formatQueryToastDetail(
     const count = Math.max(1, completion.statements);
     parts.push(`${count.toLocaleString()} ${count === 1 ? "statement" : "statements"}`);
   }
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 export function appendQueryToast(
@@ -142,9 +142,6 @@ function QueryToastItem({ notification, isCurrentTab, onDismiss, onViewTab }: Qu
         }
       }}
     >
-      <div className="query-toast-icon" aria-hidden="true">
-        {isError ? <AlertCircle /> : <CheckCircle2 />}
-      </div>
       <div className="query-toast-body">
         <div className="query-toast-header">
           <span className="query-toast-title">{title}</span>
@@ -161,12 +158,9 @@ function QueryToastItem({ notification, isCurrentTab, onDismiss, onViewTab }: Qu
               <span className="query-toast-database">{notification.database}</span>
             </>
           )}
-          <span
-            className="env-dot"
-            data-env={notification.connectionEnv}
-            data-color={notification.connectionColor ?? undefined}
-            aria-hidden="true"
-          />
+          {notification.connectionEnv !== "dev" && (
+            <EnvironmentTag env={notification.connectionEnv} />
+          )}
         </div>
         <p className="query-toast-detail" title={detail}>
           {detail}
@@ -175,14 +169,14 @@ function QueryToastItem({ notification, isCurrentTab, onDismiss, onViewTab }: Qu
           <div className="query-toast-actions">
             <Button
               type="button"
-              variant="outline"
-              size="xs"
+              variant="link"
+              size="text"
               onClick={() => {
                 onViewTab(notification.tabId);
                 onDismiss(notification.id);
               }}
             >
-              View tab <ArrowUpRight />
+              View tab
             </Button>
           </div>
         )}

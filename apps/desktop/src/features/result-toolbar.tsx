@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Filter, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ListFilter, Plus, X } from "lucide-react";
 import { useState, type Ref } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -70,15 +70,57 @@ export function ResultToolbar({
   return (
     <div className="result-toolbar" aria-label="Result filters and sorting">
       <div className="result-toolbar-row">
+        <ListFilter className="result-filter-icon" aria-hidden="true" />
+        {filters.length > 0 && (
+          <div className="result-chip-group" role="group" aria-label="Active filters">
+            {filters.map((item) => (
+              <span key={item.id} className="result-chip" data-kind="filter">
+                <button
+                  type="button"
+                  className="result-chip-action"
+                  title="Edit filter"
+                  onClick={() => {
+                    setSubmitError("");
+                    onEditFilter(item);
+                  }}
+                >
+                  {item.expression}
+                </button>
+                <button
+                  type="button"
+                  className="result-chip-remove"
+                  aria-label={`Remove filter ${item.expression}`}
+                  title="Remove filter"
+                  onClick={() => onRemoveFilter(item.id)}
+                >
+                  <X />
+                </button>
+              </span>
+            ))}
+            {filters.length > 1 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="result-chip-clear"
+                onClick={() => {
+                  setSubmitError("");
+                  onClearFilters();
+                }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
+        )}
         <div className="result-filter-field">
-          <Filter className="result-filter-icon" aria-hidden="true" />
           <ResultFilterInput
             ref={inputRef}
             value={draftFilter}
             columns={columns}
             rows={rows}
             invalid={!!submitError}
-            placeholder="Filter rows (e.g. status = 'active' AND id > 10) · Ctrl+Space"
+            placeholder="Filter rows, e.g. status = 'active' AND id > 10"
             ariaLabel="Filter query results"
             onChange={(next) => {
               if (submitError) setSubmitError("");
@@ -117,86 +159,14 @@ export function ResultToolbar({
             </>
           )}
         </div>
-
         <div className="result-toolbar-end">
           {hasFilters && (
             <span className="result-filter-summary" role="status">
               {visibleRows.toLocaleString()} / {rows.length.toLocaleString()}
             </span>
           )}
-          {columns.length > 0 && unsortedColumns.length > 0 && (
-            <Select
-              aria-label="Add sort column"
-              size="sm"
-              value={null}
-              placeholder={hasSorts ? "+ Then by" : "+ Sort by"}
-              onValueChange={(colIndex) =>
-                onSortsChange(setColumnSort(sorts, Number(colIndex), false))
-              }
-              items={unsortedColumns.map(({ column, index }) => ({
-                value: String(index),
-                label: column.name,
-              }))}
-            />
-          )}
-        </div>
-      </div>
-
-      {submitError && (
-        <p className="result-filter-error" role="alert">
-          {submitError}
-        </p>
-      )}
-
-      {(filters.length > 0 || hasSorts) && (
-        <div className="result-chips-bar">
-          {filters.length > 0 && (
-            <div className="result-chip-group" role="group" aria-label="Active filters">
-              <span className="result-chip-group-label">Filters</span>
-              {filters.map((item) => (
-                <span key={item.id} className="result-chip" data-kind="filter">
-                  <button
-                    type="button"
-                    className="result-chip-action"
-                    title="Edit filter"
-                    onClick={() => {
-                      setSubmitError("");
-                      onEditFilter(item);
-                    }}
-                  >
-                    {item.expression}
-                  </button>
-                  <button
-                    type="button"
-                    className="result-chip-remove"
-                    aria-label={`Remove filter ${item.expression}`}
-                    title="Remove filter"
-                    onClick={() => onRemoveFilter(item.id)}
-                  >
-                    <X />
-                  </button>
-                </span>
-              ))}
-              {filters.length > 1 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="result-chip-clear"
-                  onClick={() => {
-                    setSubmitError("");
-                    onClearFilters();
-                  }}
-                >
-                  Clear filters
-                </Button>
-              )}
-            </div>
-          )}
-
           {hasSorts && (
             <div className="result-chip-group" role="group" aria-label="Active sorting">
-              <span className="result-chip-group-label">Sort</span>
               {sorts.map((rule, priority) => {
                 const name = columns[rule.column]?.name ?? `Column ${rule.column + 1}`;
                 const DirectionIcon = rule.descending ? ArrowDown : ArrowUp;
@@ -265,7 +235,27 @@ export function ResultToolbar({
               </Button>
             </div>
           )}
+          {columns.length > 0 && unsortedColumns.length > 0 && (
+            <Select
+              aria-label="Add sort column"
+              size="sm"
+              value={null}
+              placeholder={hasSorts ? "Then by" : "Sort by"}
+              onValueChange={(colIndex) =>
+                onSortsChange(setColumnSort(sorts, Number(colIndex), false))
+              }
+              items={unsortedColumns.map(({ column, index }) => ({
+                value: String(index),
+                label: column.name,
+              }))}
+            />
+          )}
         </div>
+      </div>
+      {submitError && (
+        <p className="result-filter-error" role="alert">
+          {submitError}
+        </p>
       )}
     </div>
   );

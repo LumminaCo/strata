@@ -1,4 +1,4 @@
-import { Clock, RefreshCw, Zap } from "lucide-react";
+import { Clock, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -82,20 +82,20 @@ export function QueryCacheBadge({
         </span>
         {state !== "expired" && (
           <span className="query-cache-countdown" data-testid="query-cache-countdown">
-            · expires in {remainingLabel}
+            , expires in {remainingLabel}
           </span>
         )}
       </span>
       {onRefresh && (
         <Button
           type="button"
-          variant="outline"
-          size="xs"
+          variant="link"
+          size="text"
           disabled={disabled}
           title="Re-run query against the database (bypass cache)"
           onClick={onRefresh}
         >
-          <RefreshCw /> Refresh
+          Refresh
         </Button>
       )}
     </div>

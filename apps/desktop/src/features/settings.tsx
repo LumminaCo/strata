@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bot,
   Check,
   Copy,
   Database,
@@ -11,19 +12,18 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  ShieldCheck,
   SlidersHorizontal,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { EnvironmentTag, environmentLabels } from "@/components/brand";
 import { DatabaseIcon } from "@/components/database-icon";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ConnectionForm, type ConnectionFormProps, emptyConnection } from "@/features/connections";
@@ -32,6 +32,8 @@ import { playQuerySound, primeQuerySound } from "@/features/query-sound";
 import type { UpdateCheckState } from "@/features/use-app-update";
 import type { CliStatus, Connection, Settings } from "@/ipc/bindings/protocol";
 import { browserMode, dispatch, errorMessage } from "@/ipc/client";
+
+import { version as appVersion } from "../../src-tauri/tauri.conf.json";
 
 export const defaultSettings: Settings = {
   fetch_size: 500,
@@ -231,9 +233,9 @@ const settingDefinitions: SettingMeta[] = [
   {
     key: "agent_default_row_limit",
     section: "agents",
-    group: "Agent query limits",
-    label: "Agent default rows",
-    description: "Default row limit applied to MCP agent queries when no limit is specified.",
+    group: "Limits per query",
+    label: "Default rows",
+    description: "Used when the agent does not ask for a limit.",
     keywords: ["mcp", "agent", "rows", "default", "limit"],
     kind: "number",
     min: 1,
@@ -243,9 +245,9 @@ const settingDefinitions: SettingMeta[] = [
   {
     key: "agent_max_row_limit",
     section: "agents",
-    group: "Agent query limits",
-    label: "Agent maximum rows",
-    description: "Upper bound on rows an MCP agent query is allowed to return.",
+    group: "Limits per query",
+    label: "Maximum rows",
+    description: "Upper bound an agent can request.",
     keywords: ["mcp", "agent", "rows", "max", "maximum", "limit"],
     kind: "number",
     min: 1,
@@ -255,9 +257,9 @@ const settingDefinitions: SettingMeta[] = [
   {
     key: "agent_statement_timeout_s",
     section: "agents",
-    group: "Agent query limits",
-    label: "Agent statement timeout",
-    description: "Maximum execution time in seconds for MCP agent statements.",
+    group: "Limits per query",
+    label: "Timeout",
+    description: "Statements are cancelled after this many seconds.",
     keywords: ["mcp", "agent", "timeout", "seconds", "duration"],
     kind: "number",
     min: 1,
@@ -313,8 +315,8 @@ function keybindingEntries(): KeybindingEntry[] {
     },
     {
       group: "Navigation & workspace",
-      label: "Quick open",
-      description: "Search loaded database tables, views, and routines.",
+      label: "Search or run a command",
+      description: "Find tables, open tabs, pinned queries and every action.",
       keys: shortcuts.palette,
     },
     {
@@ -374,25 +376,12 @@ function keybindingEntries(): KeybindingEntry[] {
   ];
 }
 
-const navGroups: Array<{
-  title?: string;
-  items: Array<{ id: SectionId; label: string; icon: typeof SlidersHorizontal }>;
-}> = [
-  {
-    items: [
-      { id: "general", label: "General", icon: SlidersHorizontal },
-      { id: "query", label: "Query & Editor", icon: FileCode2 },
-      { id: "keybindings", label: "Keybindings", icon: Keyboard },
-    ],
-  },
-  {
-    title: "Agents",
-    items: [{ id: "agents", label: "Agent & MCP", icon: ShieldCheck }],
-  },
-  {
-    title: "Connections",
-    items: [{ id: "connections", label: "Connections", icon: Database }],
-  },
+const navItems: Array<{ id: SectionId; icon: typeof SlidersHorizontal }> = [
+  { id: "general", icon: SlidersHorizontal },
+  { id: "query", icon: FileCode2 },
+  { id: "keybindings", icon: Keyboard },
+  { id: "agents", icon: Bot },
+  { id: "connections", icon: Database },
 ];
 
 const sectionLabels: Record<SectionId, string> = {
@@ -409,16 +398,10 @@ const driverLabels: Record<Connection["kind"], string> = {
   oracle: "Oracle",
 };
 
-const envLabels: Record<Connection["env"], string> = {
-  dev: "Development",
-  staging: "Staging",
-  prod: "Production",
-};
-
 const agentAccessLabels: Record<Connection["agentAccess"], string> = {
-  none: "No agent",
-  read: "Agent: Read",
-  write: "Agent: Read & write",
+  none: "No agents",
+  read: "Agents read",
+  write: "Agents write",
 };
 
 export function isDefaultSettings(settings: Settings): boolean {
@@ -546,6 +529,15 @@ export function matchesUpdateQuery(query: string): boolean {
   );
 }
 
+/** Version line under the navigation. */
+export function describeVersion(
+  update?: Pick<SettingsUpdateProps, "version" | "checkState">,
+): string {
+  if (update?.version) return `Strata ${appVersion}, ${update.version} available`;
+  if (update?.checkState === "up-to-date") return `Strata ${appVersion}, up to date`;
+  return `Strata ${appVersion}`;
+}
+
 export interface SettingsDialogProps {
   initial: Settings;
   profiles: Connection[];
@@ -588,6 +580,7 @@ export function SettingsDialog({
   const [cliLoading, setCliLoading] = useState(false);
   const [cliInstalling, setCliInstalling] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
+  const [savingAccess, setSavingAccess] = useState<string | null>(null);
 
   const searchInput = useRef<HTMLInputElement>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
@@ -669,6 +662,23 @@ export function SettingsDialog({
       setSaveError(errorMessage(error));
     } finally {
       setClearingCache(false);
+    }
+  }
+
+  async function changeAgentAccess(
+    connection: Connection,
+    change: Partial<Pick<Connection, "agentAccess" | "allowAgentDdl">>,
+  ) {
+    setSavingAccess(connection.id);
+    setSaveError("");
+    try {
+      onSaveConnection(
+        await dispatch("save_connection", { profile: { ...connection, ...change } }),
+      );
+    } catch (error) {
+      setSaveError(errorMessage(error));
+    } finally {
+      setSavingAccess(null);
     }
   }
 
@@ -776,7 +786,7 @@ export function SettingsDialog({
               connection.user,
               connection.folder,
               driverLabels[connection.kind],
-              envLabels[connection.env],
+              environmentLabels[connection.env],
             ),
           )
         : [],
@@ -894,7 +904,7 @@ export function SettingsDialog({
     return Array.from(groups.entries()).map(([groupTitle, rows]) => (
       <section className="settings-section" key={groupTitle}>
         <h3>{groupTitle}</h3>
-        <div className="settings-card">{rows.map(renderSettingRow)}</div>
+        {rows.map(renderSettingRow)}
       </section>
     ));
   }
@@ -910,24 +920,20 @@ export function SettingsDialog({
         <div className="settings-connection-info">
           <div className="settings-connection-title-row">
             <DatabaseIcon kind={connection.kind} />
-            <span className="settings-connection-name">{connection.name}</span>
-            <span
-              className="env-dot"
-              data-env={connection.env}
-              data-color={connection.color}
-              aria-hidden="true"
-            />
-            <Badge variant="outline" className="environment-badge" data-env={connection.env}>
-              {envLabels[connection.env]}
-            </Badge>
-            <Badge variant="secondary">{driverLabels[connection.kind]}</Badge>
-            {connection.readOnly && <Badge variant="outline">Read-only</Badge>}
-            {connection.agentAccess !== "none" && (
-              <Badge variant="outline">{agentAccessLabels[connection.agentAccess]}</Badge>
-            )}
-            {isActive && <Badge variant="outline">Active</Badge>}
+            <strong className="settings-connection-name">{connection.name}</strong>
+            <EnvironmentTag env={connection.env} short />
           </div>
-          <p className="settings-connection-meta">{formatEndpoint(connection)}</p>
+          <p className="settings-row-desc">
+            {[
+              driverLabels[connection.kind],
+              formatEndpoint(connection),
+              connection.readOnly && "read-only",
+              agentAccessLabels[connection.agentAccess].toLowerCase(),
+              isActive && "in use",
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </p>
         </div>
         <div className="settings-connection-actions">
           {confirming && id ? (
@@ -1009,20 +1015,16 @@ export function SettingsDialog({
     if (editingConnection) {
       return (
         <section className="settings-section">
-          <div className="settings-section-heading">
-            <div className="settings-subview-heading">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={connectionLocked}
-                onClick={closeConnectionEditor}
-              >
-                <ArrowLeft /> Back
-              </Button>
-              <h3>{editingConnection.id ? `Edit ${editingConnection.name}` : "New connection"}</h3>
-            </div>
-          </div>
+          <Button
+            type="button"
+            variant="link"
+            size="text"
+            className="settings-back"
+            disabled={connectionLocked}
+            onClick={closeConnectionEditor}
+          >
+            <ArrowLeft /> All connections
+          </Button>
           <div className="settings-connection-editor">
             <ConnectionForm
               key={editingConnection.id ?? `new-${editingConnection.name}`}
@@ -1045,45 +1047,140 @@ export function SettingsDialog({
       <>
         <section className="settings-section">
           <div className="settings-section-heading">
-            <div>
-              <h3>Connections</h3>
-              <p className="settings-section-note">
-                {profiles.length === 0
-                  ? "Add a PostgreSQL, SQL Server, or Oracle connection to get started."
-                  : `${profiles.length} saved ${profiles.length === 1 ? "connection" : "connections"}.`}
-              </p>
-            </div>
+            <p className="settings-row-desc">
+              {profiles.length === 0
+                ? "Add a PostgreSQL, SQL Server or Oracle connection to get started."
+                : `${profiles.length} saved ${profiles.length === 1 ? "connection" : "connections"}.`}
+            </p>
             <Button type="button" onClick={startAddConnection}>
-              <Plus /> Add connection
+              <Plus /> New connection
             </Button>
           </div>
 
-          {profiles.length === 0 ? (
-            <div className="settings-card settings-empty-card">
-              <div className="empty-state-icon">
-                <Database />
-              </div>
-              <p className="settings-row-title">No saved connections yet</p>
-              <p className="settings-row-desc">
-                Configure connection profiles, environments, TLS, and MCP agent permissions.
-              </p>
-              <Button type="button" variant="outline" onClick={startAddConnection}>
-                <Plus /> Add your first connection
-              </Button>
-            </div>
-          ) : !hasNamedFolders ? (
-            <div className="settings-card">{profiles.map(renderConnectionRow)}</div>
-          ) : null}
+          {!hasNamedFolders && profiles.map(renderConnectionRow)}
         </section>
 
-        {profiles.length > 0 &&
-          hasNamedFolders &&
+        {hasNamedFolders &&
           groupedProfiles.map((group) => (
             <section className="settings-section" key={group.folder ?? "__ungrouped"}>
               <h3>{group.folder ?? "Ungrouped"}</h3>
-              <div className="settings-card">{group.items.map(renderConnectionRow)}</div>
+              {group.items.map(renderConnectionRow)}
             </section>
           ))}
+      </>
+    );
+  }
+
+  function renderAgentsSection() {
+    return (
+      <>
+        {!browserMode && (
+          <section className="settings-section">
+            <h3>Connect an agent</h3>
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <span className="settings-row-title">Strata CLI</span>
+                <p className="settings-row-desc" role="status" aria-live="polite">
+                  {describeCliStatus(cliStatus, cliLoading)}
+                </p>
+              </div>
+              <div className="settings-row-control">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={
+                    cliInstalling ||
+                    cliLoading ||
+                    (cliStatus !== null && !cliStatus.bundledAvailable)
+                  }
+                  onClick={() => void installCli()}
+                >
+                  {cliInstalling
+                    ? "Installing"
+                    : cliStatus?.needsUpdate
+                      ? "Update CLI"
+                      : cliStatus?.installed
+                        ? "Reinstall"
+                        : "Install CLI"}
+                </Button>
+              </div>
+            </div>
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <span className="settings-row-title">MCP configuration</span>
+                <p className="settings-row-desc">
+                  Paste it into any client that accepts mcpServers.
+                </p>
+              </div>
+              <div className="settings-row-control">
+                <Button type="button" onClick={() => void copyMcpConfig()}>
+                  {mcpCopied ? <Check /> : <Copy />}
+                  {mcpCopied ? "Copied" : "Copy config"}
+                </Button>
+              </div>
+            </div>
+          </section>
+        )}
+        <section className="settings-section">
+          <h3>What agents can reach</h3>
+          {profiles.length === 0 && (
+            <p className="settings-row-desc">
+              Add a connection first. Agents reach nothing until you allow it.
+            </p>
+          )}
+          {profiles.map((connection) => (
+            <div className="settings-row settings-access-row" key={connection.id}>
+              <div className="settings-connection-title-row">
+                <DatabaseIcon kind={connection.kind} />
+                <strong className="settings-connection-name">{connection.name}</strong>
+                <EnvironmentTag env={connection.env} short />
+              </div>
+              <div className="settings-row-control">
+                {connection.agentAccess === "write" && (
+                  <label className="settings-ddl">
+                    <input
+                      type="checkbox"
+                      checked={connection.allowAgentDdl}
+                      disabled={savingAccess !== null}
+                      onChange={(event) =>
+                        void changeAgentAccess(connection, { allowAgentDdl: event.target.checked })
+                      }
+                    />
+                    Schema changes
+                  </label>
+                )}
+                <Segmented
+                  name={`agent-access-${connection.id}`}
+                  aria-label={`Agent access to ${connection.name}`}
+                  value={connection.agentAccess}
+                  onValueChange={(agentAccess) =>
+                    void changeAgentAccess(connection, {
+                      agentAccess,
+                      ...(agentAccess === "write" ? {} : { allowAgentDdl: false }),
+                    })
+                  }
+                  items={[
+                    { value: "none", label: "Disabled", disabled: savingAccess !== null },
+                    { value: "read", label: "Read", disabled: savingAccess !== null },
+                    {
+                      value: "write",
+                      label: "Read and write",
+                      disabled:
+                        savingAccess !== null || connection.env === "prod" || connection.readOnly,
+                      title:
+                        connection.env === "prod"
+                          ? "Production never allows agent writes"
+                          : connection.readOnly
+                            ? "This connection is read-only"
+                            : undefined,
+                    },
+                  ]}
+                />
+              </div>
+            </div>
+          ))}
+        </section>
+        {renderSettingsGroups(settingDefinitions.filter((item) => item.section === "agents"))}
       </>
     );
   }
@@ -1098,19 +1195,17 @@ export function SettingsDialog({
     return Array.from(groups.entries()).map(([groupTitle, rows]) => (
       <section className="settings-section" key={groupTitle}>
         <h3>{groupTitle}</h3>
-        <div className="settings-card">
-          {rows.map((entry) => (
-            <div className="settings-row" key={`${entry.group}-${entry.label}`}>
-              <div className="settings-row-info">
-                <span className="settings-row-title">{entry.label}</span>
-                <p className="settings-row-desc">{entry.description}</p>
-              </div>
-              <div className="settings-row-control">
-                <kbd className="settings-kbd">{entry.keys}</kbd>
-              </div>
+        {rows.map((entry) => (
+          <div className="settings-row" key={`${entry.group}-${entry.label}`}>
+            <div className="settings-row-info">
+              <span className="settings-row-title">{entry.label}</span>
+              <p className="settings-row-desc">{entry.description}</p>
             </div>
-          ))}
-        </div>
+            <div className="settings-row-control">
+              <kbd className="settings-kbd">{entry.keys}</kbd>
+            </div>
+          </div>
+        ))}
       </section>
     ));
   }
@@ -1120,47 +1215,45 @@ export function SettingsDialog({
     return (
       <section className="settings-section">
         <h3>Updates</h3>
-        <div className="settings-card">
-          <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-title">Application updates</span>
-              <p className="settings-row-desc" role="status" aria-live="polite">
-                {describeUpdateStatus(update)}
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-title">Application updates</span>
+            <p className="settings-row-desc" role="status" aria-live="polite">
+              {describeUpdateStatus(update)}
+            </p>
+            {update.checkState === "error" && update.checkError && (
+              <p className="settings-row-error" role="alert">
+                {update.checkError}
               </p>
-              {update.checkState === "error" && update.checkError && (
-                <p className="settings-row-error" role="alert">
-                  {update.checkError}
-                </p>
-              )}
-            </div>
-            <div className="settings-row-control">
-              {update.version ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!update.canInstall || !!update.status}
-                  onClick={() => {
-                    const blocked = update.onInstall();
-                    if (blocked) setSaveError(blocked);
-                  }}
-                >
-                  <Download /> Update to {update.version}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={update.checking || !!update.status}
-                  onClick={() => {
-                    setSaveError("");
-                    void update.onCheck();
-                  }}
-                >
-                  <RefreshCw className={update.checking ? "update-check-spin" : undefined} />
-                  {update.checking ? "Checking…" : "Check for updates"}
-                </Button>
-              )}
-            </div>
+            )}
+          </div>
+          <div className="settings-row-control">
+            {update.version ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!update.canInstall || !!update.status}
+                onClick={() => {
+                  const blocked = update.onInstall();
+                  if (blocked) setSaveError(blocked);
+                }}
+              >
+                <Download /> Update to {update.version}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={update.checking || !!update.status}
+                onClick={() => {
+                  setSaveError("");
+                  void update.onCheck();
+                }}
+              >
+                <RefreshCw className={update.checking ? "update-check-spin" : undefined} />
+                {update.checking ? "Checking…" : "Check for updates"}
+              </Button>
+            )}
           </div>
         </div>
       </section>
@@ -1178,7 +1271,7 @@ export function SettingsDialog({
     if (!hasAny) {
       return (
         <section className="settings-section">
-          <div className="settings-card settings-empty-card">
+          <div className="settings-empty">
             <p className="settings-row-title">No settings matched &ldquo;{query.trim()}&rdquo;</p>
             <p className="settings-row-desc">
               Try searching for theme, font size, timeout, rows, agent, or a connection name.
@@ -1200,10 +1293,10 @@ export function SettingsDialog({
             <div className="settings-section-heading">
               <h3>Connections</h3>
               <Button type="button" variant="outline" size="xs" onClick={startAddConnection}>
-                <Plus /> Add connection
+                <Plus /> New connection
               </Button>
             </div>
-            <div className="settings-card">{matchingConnections.map(renderConnectionRow)}</div>
+            {matchingConnections.map(renderConnectionRow)}
           </section>
         )}
         {matchingKeybindings.length > 0 && renderKeybindingsSection(matchingKeybindings)}
@@ -1241,7 +1334,8 @@ export function SettingsDialog({
           Configure Strata preferences, query limits, agent limits, and saved database connections.
         </DialogDescription>
 
-        <aside className="settings-sidebar" aria-label="Settings sections">
+        <aside className="settings-sidebar on-noche" aria-label="Settings sections">
+          <DialogTitle>Settings</DialogTitle>
           <div className="settings-search">
             <Search className="settings-search-icon" aria-hidden="true" />
             <input
@@ -1276,63 +1370,36 @@ export function SettingsDialog({
           </div>
 
           <nav className="settings-nav">
-            {navGroups.map((group, groupIndex) => (
-              <div className="settings-nav-section" key={group.title ?? groupIndex}>
-                {group.title && <div className="settings-nav-group">{group.title}</div>}
-                {group.items.map(({ id, label, icon: Icon }) => {
-                  const active = !isSearching && section === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className="settings-nav-item"
-                      data-active={active}
-                      aria-current={active ? "page" : undefined}
-                      onClick={() => selectSection(id)}
-                    >
-                      <Icon aria-hidden="true" />
-                      <span>{label}</span>
-                      {id === "connections" && (
-                        <span className="settings-nav-count">{profiles.length}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+            {navItems.map(({ id, icon: Icon }) => {
+              const active = !isSearching && section === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="settings-nav-item"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => selectSection(id)}
+                >
+                  <Icon aria-hidden="true" />
+                  <span>{sectionLabels[id]}</span>
+                </button>
+              );
+            })}
           </nav>
+          <p className="settings-version">{describeVersion(update)}</p>
         </aside>
 
         <div className="settings-main">
           <header className="settings-header">
-            <div className="settings-breadcrumb">
-              <DialogTitle className="settings-breadcrumb-root">Settings</DialogTitle>
-              <span className="settings-breadcrumb-sep" aria-hidden="true">
-                /
-              </span>
-              {isSearching ? (
-                <span className="settings-breadcrumb-current">Search</span>
-              ) : section === "connections" && editingConnection ? (
-                <>
-                  <button
-                    type="button"
-                    className="settings-breadcrumb-link"
-                    disabled={connectionLocked}
-                    onClick={closeConnectionEditor}
-                  >
-                    Connections
-                  </button>
-                  <span className="settings-breadcrumb-sep" aria-hidden="true">
-                    /
-                  </span>
-                  <span className="settings-breadcrumb-current">
-                    {editingConnection.id ? editingConnection.name : "New connection"}
-                  </span>
-                </>
-              ) : (
-                <span className="settings-breadcrumb-current">{sectionLabels[section]}</span>
-              )}
-            </div>
+            <h2>
+              {isSearching
+                ? "Search"
+                : editingFormOpen
+                  ? editingConnection.id
+                    ? `Edit ${editingConnection.name}`
+                    : "New connection"
+                  : sectionLabels[section]}
+            </h2>
 
             <div className="settings-header-actions">
               {(saving || savedIndicator) && (
@@ -1365,7 +1432,7 @@ export function SettingsDialog({
           </header>
 
           <div className="settings-scroll">
-            <div className="settings-container">
+            <div>
               {saveError && (
                 <p className="settings-error-banner" role="alert">
                   {saveError}
@@ -1384,70 +1451,7 @@ export function SettingsDialog({
               ) : section === "query" ? (
                 renderSettingsGroups(settingDefinitions.filter((item) => item.section === "query"))
               ) : section === "agents" ? (
-                <>
-                  {renderSettingsGroups(
-                    settingDefinitions.filter((item) => item.section === "agents"),
-                  )}
-                  {!browserMode && (
-                    <section className="settings-section">
-                      <h3>CLI &amp; MCP server</h3>
-                      <div className="settings-card">
-                        <div className="settings-row">
-                          <div className="settings-row-info">
-                            <span className="settings-row-title">Strata CLI</span>
-                            <p className="settings-row-desc" role="status" aria-live="polite">
-                              {describeCliStatus(cliStatus, cliLoading)}
-                            </p>
-                          </div>
-                          <div className="settings-row-control">
-                            {cliStatus?.installed && !cliStatus.needsUpdate && (
-                              <Badge variant="outline">Installed</Badge>
-                            )}
-                            <Button
-                              type="button"
-                              variant="outline"
-                              disabled={
-                                cliInstalling ||
-                                cliLoading ||
-                                (cliStatus !== null && !cliStatus.bundledAvailable)
-                              }
-                              onClick={() => void installCli()}
-                            >
-                              <Terminal />
-                              {cliInstalling
-                                ? "Installing…"
-                                : cliStatus?.needsUpdate
-                                  ? "Update CLI"
-                                  : cliStatus?.installed
-                                    ? "Reinstall CLI"
-                                    : "Install CLI"}
-                            </Button>
-                          </div>
-                        </div>
-                        <div className="settings-row">
-                          <div className="settings-row-info">
-                            <span className="settings-row-title">MCP client configuration</span>
-                            <p className="settings-row-desc">
-                              Copy the JSON server configuration pointing to the standalone strata
-                              CLI so AI agents can query saved connections without keeping the app
-                              open.
-                            </p>
-                          </div>
-                          <div className="settings-row-control">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              onClick={() => void copyMcpConfig()}
-                            >
-                              {mcpCopied ? <Check /> : <Copy />}
-                              {mcpCopied ? "Copied" : "Copy config"}
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    </section>
-                  )}
-                </>
+                renderAgentsSection()
               ) : section === "keybindings" ? (
                 renderKeybindingsSection(shortcutsList)
               ) : (

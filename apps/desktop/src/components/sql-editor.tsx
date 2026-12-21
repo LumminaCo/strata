@@ -3,11 +3,20 @@ import { history } from "@codemirror/commands";
 import { MSSQL, PLSQL, PostgreSQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
 import { bracketMatching, foldGutter, syntaxTree } from "@codemirror/language";
 import { setDiagnostics } from "@codemirror/lint";
-import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
+import {
+  Compartment,
+  EditorState,
+  RangeSet,
+  StateEffect,
+  StateField,
+  type Text,
+} from "@codemirror/state";
 import {
   Decoration,
   EditorView,
+  GutterMarker,
   drawSelection,
+  gutterLineClass,
   highlightActiveLine,
   highlightActiveLineGutter,
   lineNumbers,
@@ -42,21 +51,34 @@ const navigationMarks = StateField.define<DecorationSet>({
 });
 export const setStatement = StateEffect.define<[number, number] | undefined>();
 
-function statementDecoration(
-  range: [number, number] | undefined,
-  docLength: number,
-): DecorationSet {
-  if (!range) return Decoration.none;
-  const [from, to] = range;
-  if (from < 0 || from >= to || to > docLength) return Decoration.none;
-  return Decoration.set(Decoration.mark({ class: "cm-statement" }).range(from, to));
-}
-
-export const statementMarks = StateField.define<{
+interface StatementMarks {
   range?: [number, number];
   decorations: DecorationSet;
-}>({
-  create: () => ({ decorations: Decoration.none }),
+  gutter: RangeSet<GutterMarker>;
+}
+
+const noStatement = { decorations: Decoration.none, gutter: RangeSet.empty };
+const statementLine = Decoration.line({ class: "cm-statement" });
+const statementGutter = new (class extends GutterMarker {
+  override elementClass = "cm-statement";
+})();
+
+/** Marks whole lines, so the bracket in the gutter and the tint span the same block. */
+function markStatement(range: [number, number] | undefined, doc: Text) {
+  if (!range) return noStatement;
+  const [from, to] = range;
+  if (from < 0 || from >= to || to > doc.length) return noStatement;
+  const lines: number[] = [];
+  const last = doc.lineAt(to).number;
+  for (let line = doc.lineAt(from).number; line <= last; line++) lines.push(doc.line(line).from);
+  return {
+    decorations: Decoration.set(lines.map((line) => statementLine.range(line))),
+    gutter: RangeSet.of(lines.map((line) => statementGutter.range(line))),
+  };
+}
+
+export const statementMarks = StateField.define<StatementMarks>({
+  create: () => noStatement,
   update(value, transaction) {
     let range = transaction.docChanged ? undefined : value.range;
     for (const effect of transaction.effects) {
@@ -68,17 +90,17 @@ export const statementMarks = StateField.define<{
     if (!range || hasSelection) {
       return value.range === range && value.decorations === Decoration.none
         ? value
-        : { range, decorations: Decoration.none };
+        : { range, ...noStatement };
     }
     if (value.range === range && value.decorations !== Decoration.none) {
       return value;
     }
-    return {
-      range,
-      decorations: statementDecoration(range, transaction.state.doc.length),
-    };
+    return { range, ...markStatement(range, transaction.state.doc) };
   },
-  provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
+  provide: (field) => [
+    EditorView.decorations.from(field, (value) => value.decorations),
+    gutterLineClass.from(field, (value) => value.gutter),
+  ],
 });
 
 export function navigationClickFull(
@@ -91,6 +113,7 @@ export function navigationClickFull(
 export interface EditorHandle {
   target: () => Target;
   text: () => string;
+  goTo: (offset: number) => void;
   focus: () => void;
   insert: (value: string) => void;
   replace: (value: string, range?: [number, number]) => void;
@@ -100,6 +123,20 @@ export interface EditorDiagnostic {
   error: ErrorDto;
   span: [number, number];
   text: string;
+}
+
+/** Where in the document an error points. Drivers report a position or a line in the statement. */
+export function diagnosticOffset({ error, span: [start, end], text }: EditorDiagnostic): number {
+  const offset =
+    error.position ??
+    (error.line && error.line > 1
+      ? text
+          .slice(start, end)
+          .split("\n")
+          .slice(0, error.line - 1)
+          .join("\n").length + 1
+      : 0);
+  return Math.min(end, start + offset);
 }
 
 interface SqlEditorProps {
@@ -143,6 +180,16 @@ export function SqlEditor({
         return { selection: [selection.from, selection.to] };
       },
       focus: () => view.current?.focus(),
+      goTo(offset) {
+        const editor = view.current;
+        if (!editor) return;
+        const anchor = Math.max(0, Math.min(offset, editor.state.doc.length));
+        editor.dispatch({
+          selection: { anchor },
+          effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+        });
+        editor.focus();
+      },
       insert(value) {
         const editor = view.current;
         if (!editor) return;
@@ -304,20 +351,9 @@ export function SqlEditor({
       editor.dispatch(setDiagnostics(editor.state, []));
       return;
     }
-    const {
-      error,
-      span: [start, end],
-    } = diagnostic;
-    const offset =
-      error.position ??
-      (error.line && error.line > 1
-        ? diagnostic.text
-            .slice(start, end)
-            .split("\n")
-            .slice(0, error.line - 1)
-            .join("\n").length + 1
-        : 0);
-    const from = Math.min(end, start + offset);
+    const { error } = diagnostic;
+    const [, end] = diagnostic.span;
+    const from = diagnosticOffset(diagnostic);
     editor.dispatch(
       setDiagnostics(editor.state, [
         { from, to: Math.min(end, from + 1), severity: "error", message: error.message },

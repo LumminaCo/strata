@@ -365,6 +365,6 @@ describe("CatalogExplorer lazy group loading, pagination, and filtering", () => 
       />,
     );
     expect(markup).toContain('aria-label="Filter tables and procedures"');
-    expect(markup).toContain('placeholder="Filter tables &amp; procedures"');
+    expect(markup).toContain('placeholder="Filter objects"');
   });
 });

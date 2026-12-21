@@ -118,19 +118,6 @@ export function moveSortRule(
   return next;
 }
 
-export function formatSortHeader(
-  name: string,
-  sorts: readonly SortRule[],
-  columnIndex: number,
-): string {
-  const priority = sorts.findIndex((rule) => rule.column === columnIndex);
-  if (priority === -1) return name;
-  const rule = sorts[priority];
-  if (!rule) return name;
-  const arrow = rule.descending ? "↓" : "↑";
-  return sorts.length > 1 ? `${name} ${arrow}${priority + 1}` : `${name} ${arrow}`;
-}
-
 export function formatColumnIdentifier(name: string, dialect?: FilterDialect): string {
   if (dialect === "sqlserver") {
     return `[${name.replaceAll("]", "]]")}]`;

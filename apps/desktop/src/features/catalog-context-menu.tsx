@@ -5,16 +5,16 @@ import {
   Columns3,
   Copy,
   CornerDownLeft,
+  Eye,
   FileCode2,
   FileText,
-  Info,
-  KeyRound,
-  Link2,
   PanelBottom,
   RefreshCw,
   Settings2,
+  SquareFunction,
   Table2,
   Trash2,
+  type LucideIcon,
 } from "lucide-react";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 
@@ -67,6 +67,12 @@ export function isRelationObject(kind: CatalogObject["kind"]): boolean {
   );
 }
 
+export function objectIcon(kind: CatalogObject["kind"]): LucideIcon {
+  if (kind === "view" || kind === "materialized_view") return Eye;
+  if (kind === "function" || kind === "procedure") return SquareFunction;
+  return Table2;
+}
+
 export function formatQualifiedObjectName(
   schema: string,
   name: string,
@@ -103,6 +109,7 @@ export interface CatalogRowMenuProps {
   opened: boolean;
   filtered: boolean;
   active: boolean;
+  selected?: boolean;
   canPin: boolean;
   canInsertInEditor: boolean;
   style: CSSProperties;
@@ -128,6 +135,7 @@ export function CatalogRowMenu({
   opened,
   filtered,
   active,
+  selected = false,
   canPin,
   canInsertInEditor,
   style,
@@ -314,39 +322,17 @@ export function CatalogRowMenu({
                 </ContextMenuItem>
                 <ContextMenuItem
                   onClick={() =>
-                    leaveFocus(() => onInspectObject?.({ ...entry, section: "Columns" }))
+                    leaveFocus(() => onInspectObject?.({ ...entry, section: "Structure" }))
                   }
                 >
                   <Columns3 />
-                  View columns
-                </ContextMenuItem>
-                <ContextMenuItem
-                  onClick={() =>
-                    leaveFocus(() => onInspectObject?.({ ...entry, section: "Keys & Indexes" }))
-                  }
-                >
-                  <KeyRound />
-                  Keys &amp; indexes
-                </ContextMenuItem>
-                <ContextMenuItem
-                  onClick={() =>
-                    leaveFocus(() => onInspectObject?.({ ...entry, section: "References" }))
-                  }
-                >
-                  <Link2 />
-                  References
+                  View structure
                 </ContextMenuItem>
                 <ContextMenuItem
                   onClick={() => leaveFocus(() => onInspectObject?.({ ...entry, section: "DDL" }))}
                 >
                   <FileCode2 />
                   View DDL
-                </ContextMenuItem>
-                <ContextMenuItem
-                  onClick={() => leaveFocus(() => onInspectObject?.({ ...entry, section: "Info" }))}
-                >
-                  <Info />
-                  Object info
                 </ContextMenuItem>
               </>
             ) : (
@@ -356,12 +342,6 @@ export function CatalogRowMenu({
                 >
                   <FileCode2 />
                   View DDL
-                </ContextMenuItem>
-                <ContextMenuItem
-                  onClick={() => leaveFocus(() => onInspectObject?.({ ...entry, section: "Info" }))}
-                >
-                  <Info />
-                  Object info
                 </ContextMenuItem>
               </>
             )}
@@ -425,8 +405,12 @@ export function CatalogRowMenu({
         role="treeitem"
         aria-level={depth + 1}
         aria-expanded={branch ? opened : undefined}
-        aria-selected={node.kind === "connection" ? active : undefined}
+        aria-selected={
+          node.kind === "connection" ? active : node.kind === "object" ? selected : undefined
+        }
+        data-kind={node.kind}
         data-active={active}
+        data-selected={selected || undefined}
         data-context-open={menuOpen ? "true" : undefined}
         style={style}
       >

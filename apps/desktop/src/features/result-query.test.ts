@@ -9,7 +9,6 @@ import {
   computeRowIndices,
   formatColumnIdentifier,
   formatFilterLiteral,
-  formatSortHeader,
   getFilterSuggestions,
   moveSortRule,
   removeColumnSort,
@@ -107,12 +106,9 @@ describe("multi-column sorting", () => {
     expect(sorts).toEqual([]);
   });
 
-  test("supports set, remove, reorder, and header labels with priority numbers", () => {
+  test("supports set, remove, and reorder", () => {
     let sorts = setColumnSort([], 1, false);
     sorts = setColumnSort(sorts, 3, true);
-    expect(formatSortHeader("department", sorts, 1)).toBe("department ↑1");
-    expect(formatSortHeader("salary", sorts, 3)).toBe("salary ↓2");
-    expect(formatSortHeader("name", sorts, 2)).toBe("name");
 
     sorts = moveSortRule(sorts, 3, -1);
     expect(sorts).toEqual([
@@ -122,7 +118,6 @@ describe("multi-column sorting", () => {
 
     sorts = removeColumnSort(sorts, 3);
     expect(sorts).toEqual([{ column: 1, descending: false }]);
-    expect(formatSortHeader("department", sorts, 1)).toBe("department ↑");
   });
 
   test("sorts rows by nested columns with numeric comparison and NULLS LAST", () => {

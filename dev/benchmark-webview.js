@@ -33,8 +33,19 @@
       navigationToEditorMs: Math.round(performance.now()),
     });
 
-    (await until("Connect", () => button("Connect"))).click();
-    await until("one database session", () => button("Disconnect"));
+    (await until("the query menu", () => button("More query actions"))).click();
+    (
+      await until("Connect", () =>
+        Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+          (item) =>
+            item.textContent.trim() === "Connect this tab" &&
+            item.getAttribute("aria-disabled") !== "true",
+        ),
+      )
+    ).click();
+    await until("one database session", () =>
+      document.querySelector('.status-state[data-connected="true"]'),
+    );
     await report("connected");
     await delay(6_000);
 

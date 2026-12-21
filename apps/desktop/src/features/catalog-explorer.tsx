@@ -4,16 +4,19 @@ import {
   ChevronsDown,
   Database,
   Folder,
-  Table2,
   FileCode2,
+  Layers,
+  Plus,
   RefreshCw,
+  Search,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { EnvironmentTag } from "@/components/brand";
 import { DatabaseIcon } from "@/components/database-icon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { CatalogRowMenu, type CatalogNode } from "@/features/catalog-context-menu";
+import { CatalogRowMenu, objectIcon, type CatalogNode } from "@/features/catalog-context-menu";
 import type { Inspection } from "@/features/table-inspector";
 import type {
   CatalogScope,
@@ -68,7 +71,26 @@ const groups: Record<ObjectKind, string> = {
   sequence: "Sequences",
   synonym: "Synonyms",
 };
-const rowHeight = 29;
+const rowHeight = 27;
+const overscan = 5;
+
+function heightOf(node: CatalogNode) {
+  if (node.kind === "connection") return 34;
+  if (node.kind === "folder") return 32;
+  return rowHeight;
+}
+
+/** A folder is a heading, so what it holds is not indented under it. */
+function indentOf(node: CatalogNode, depth: number) {
+  if (node.kind === "folder") return 10;
+  return 6 + (node.connection.folder ? depth - 1 : depth) * 14;
+}
+
+/** Row estimates in the explorer: exact below a million, compact above. */
+export function formatRowEstimate(rows: number): string {
+  if (rows < 1_000_000) return rows.toLocaleString("en-US");
+  return `${(rows / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 1 })} M`;
+}
 
 export function nodeKey(...parts: string[]) {
   return JSON.stringify(parts);
@@ -353,6 +375,8 @@ interface Props {
   profiles: Connection[];
   active?: string | null;
   revision: number;
+  /** Object shown in the active table tab. */
+  selected?: CatalogEntry;
   canPin?: boolean;
   canInsertInEditor?: boolean;
   scope: (connection: Connection, database?: string, prompt?: boolean) => Promise<CatalogScope>;
@@ -365,6 +389,7 @@ interface Props {
   onEntries: (entries: CatalogEntry[]) => void;
   openSql: (connectionId: string, database?: string, text?: string, schema?: string) => void;
   onRefresh: () => void;
+  onNewConnection?: () => void;
   onObject?: (entry: Inspection) => void;
   onPinObject?: (entry: Inspection) => void;
   onInsertText?: (text: string) => void;
@@ -379,6 +404,7 @@ export function CatalogExplorer({
   profiles,
   active,
   revision,
+  selected,
   canPin = false,
   canInsertInEditor = false,
   scope,
@@ -386,6 +412,7 @@ export function CatalogExplorer({
   onEntries,
   openSql,
   onRefresh,
+  onNewConnection,
   onObject,
   onPinObject,
   onInsertText,
@@ -452,6 +479,17 @@ export function CatalogExplorer({
     }
     return nodes;
   }, [profiles]);
+
+  // Folders start open so every connection is visible; closing one is remembered while it exists.
+  const seenFolders = useRef(new Set<string>());
+  useEffect(() => {
+    const added = roots.filter(
+      (node) => node.kind === "folder" && !seenFolders.current.has(node.key),
+    );
+    if (!added.length) return;
+    for (const node of added) seenFolders.current.add(node.key);
+    setExpanded((current) => new Set([...current, ...added.map((node) => node.key)]));
+  }, [roots]);
 
   useEffect(() => {
     const area = scroller.current;
@@ -869,8 +907,16 @@ export function CatalogExplorer({
     groupPages,
     filteredGroups,
   });
-  const first = Math.max(0, Math.floor(area.y / rowHeight) - 5);
-  const end = Math.min(rows.length, Math.ceil((area.y + area.height) / rowHeight) + 5);
+  const tops: number[] = [];
+  let extent = 0;
+  for (const { node } of rows) {
+    tops.push(extent);
+    extent += heightOf(node);
+  }
+  const below = tops.findIndex((top) => top > area.y);
+  const first = Math.max(0, (below < 0 ? rows.length : below) - 1 - overscan);
+  const past = tops.findIndex((top) => top > area.y + area.height);
+  const end = Math.min(rows.length, (past < 0 ? rows.length : past) + overscan);
   const currentProfile = profiles.find((connection) => connection.id === active);
 
   async function refreshConnection(connectionId: string) {
@@ -899,24 +945,37 @@ export function CatalogExplorer({
       }}
     >
       <div className="catalog-filter">
-        <Input
-          aria-label="Filter tables and procedures"
-          placeholder="Filter tables & procedures"
-          value={filter}
-          onChange={(event) => {
-            setFilter(event.target.value);
-            if (scroller.current) scroller.current.scrollTop = 0;
-          }}
-        />
+        <div className="catalog-filter-field">
+          <Search aria-hidden="true" />
+          <Input
+            aria-label="Filter tables and procedures"
+            placeholder="Filter objects"
+            value={filter}
+            onChange={(event) => {
+              setFilter(event.target.value);
+              if (scroller.current) scroller.current.scrollTop = 0;
+            }}
+          />
+        </div>
         <Button
           variant="ghost"
-          size="icon-xs"
+          size="icon-sm"
           disabled={!currentProfile}
           aria-label="Refresh metadata"
           title="Refresh metadata (F5)"
           onClick={() => void refresh()}
         >
           <RefreshCw />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={!onNewConnection}
+          aria-label="New connection"
+          title="New connection"
+          onClick={onNewConnection}
+        >
+          <Plus />
         </Button>
       </div>
       <div
@@ -937,7 +996,7 @@ export function CatalogExplorer({
               : "No saved connections"}
           </p>
         )}
-        <div className="catalog-extent" style={{ height: rows.length * rowHeight }}>
+        <div className="catalog-extent" style={{ height: extent }}>
           {rows.slice(first, end).map(({ node, depth }, index) => {
             if (node.kind === "load_more") {
               const groupLabel = node.objectKind
@@ -951,9 +1010,9 @@ export function CatalogExplorer({
                   aria-level={depth + 1}
                   data-load-more-position={node.position}
                   style={{
-                    top: (first + index) * rowHeight,
-                    height: rowHeight,
-                    paddingInlineStart: 4 + depth * 11,
+                    top: tops[first + index],
+                    height: heightOf(node),
+                    paddingInlineStart: indentOf(node, depth),
                   }}
                 >
                   <Button
@@ -977,6 +1036,16 @@ export function CatalogExplorer({
             const count = node.countLabel ?? (node.children ?? children[node.key])?.length;
             const nodeLoading = loading.has(node.key) || Boolean(node.loading);
             const error = node.error || errors[node.key];
+            const rowEstimate = node.object?.rows ?? null;
+            const isSelected =
+              !!node.object &&
+              !!selected &&
+              selected.connection.id === node.connection.id &&
+              selected.database === node.database &&
+              selected.object.oid === node.object.oid &&
+              selected.object.schema === node.object.schema &&
+              selected.object.name === node.object.name;
+            const ObjectIcon = node.object ? objectIcon(node.object.kind) : undefined;
             const isActive = node.kind === "connection" && node.connection.id === active;
             const tabSchema =
               node.connection.kind === "sqlserver"
@@ -993,12 +1062,13 @@ export function CatalogExplorer({
                 opened={opened}
                 filtered={!!needle}
                 active={isActive}
+                selected={isSelected}
                 canPin={canPin}
                 canInsertInEditor={canInsertInEditor}
                 style={{
-                  top: (first + index) * rowHeight,
-                  height: rowHeight,
-                  paddingInlineStart: 4 + depth * 11,
+                  top: tops[first + index],
+                  height: heightOf(node),
+                  paddingInlineStart: indentOf(node, depth),
                 }}
                 onToggle={() => toggle(node)}
                 onRefresh={() => {
@@ -1056,20 +1126,28 @@ export function CatalogExplorer({
                     <DatabaseIcon kind={node.connection.kind} />
                   ) : node.kind === "database" ? (
                     <Database />
-                  ) : branch ? (
+                  ) : node.kind === "schema" ? (
+                    <Layers />
+                  ) : node.kind === "group" ? (
                     <Folder />
-                  ) : (
-                    <Table2 />
-                  )}
+                  ) : ObjectIcon ? (
+                    <ObjectIcon />
+                  ) : null}
                   <span>{node.label}</span>
                   {nodeLoading ? (
                     <small>Loading…</small>
                   ) : error ? (
                     <small className="catalog-error">Retry</small>
-                  ) : (
+                  ) : node.kind === "group" ? (
                     count !== undefined && <small>{count}</small>
+                  ) : (
+                    rowEstimate !== null &&
+                    rowEstimate >= 0 && (
+                      <small title="Estimated rows">{formatRowEstimate(rowEstimate)}</small>
+                    )
                   )}
                 </Button>
+                {node.kind === "connection" && <EnvironmentTag env={node.connection.env} short />}
                 {error && (
                   <Button
                     size="icon-xs"
@@ -1091,6 +1169,7 @@ export function CatalogExplorer({
                   <Button
                     size="icon-xs"
                     variant="ghost"
+                    className="catalog-row-action"
                     aria-label={`New SQL tab for ${node.label}`}
                     title="New SQL tab"
                     onClick={() => openSql(node.connection.id!, node.database, "")}

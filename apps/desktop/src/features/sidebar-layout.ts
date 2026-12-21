@@ -1,11 +1,11 @@
 export const SIDEBAR_WIDTH_STORAGE_KEY = "strata.sidebarWidth";
-export const SIDEBAR_DEFAULT_WIDTH = 224;
-export const SIDEBAR_MIN_WIDTH = 156;
+export const SIDEBAR_DEFAULT_WIDTH = 272;
+export const SIDEBAR_MIN_WIDTH = 188;
 export const SIDEBAR_MAX_WIDTH = 1200;
 
 export const ACTIVITY_SIDEBAR_WIDTH_STORAGE_KEY = "strata.activitySidebarWidth";
-export const ACTIVITY_SIDEBAR_DEFAULT_WIDTH = 312;
-export const ACTIVITY_SIDEBAR_MIN_WIDTH = 220;
+export const ACTIVITY_SIDEBAR_DEFAULT_WIDTH = 372;
+export const ACTIVITY_SIDEBAR_MIN_WIDTH = 260;
 export const ACTIVITY_SIDEBAR_MAX_WIDTH = 1200;
 
 type StorageReader = Pick<Storage, "getItem">;

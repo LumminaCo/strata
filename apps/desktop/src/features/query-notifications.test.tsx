@@ -160,7 +160,7 @@ describe("query notification helpers", () => {
     );
     expect(
       formatQueryToastDetail(sampleCompletion({ rows: 40, resultSets: 2, statements: 2 })),
-    ).toBe("40 rows returned · 2 result sets · 2 statements");
+    ).toBe("40 rows returned, 2 result sets, 2 statements");
     expect(
       formatQueryToastDetail(
         sampleCompletion({ rows: 0, resultSets: 0, affectedRows: 12, statements: 1 }),

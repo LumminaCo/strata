@@ -44,7 +44,7 @@ function Select<Value extends string>({
         data-slot="select-trigger"
         data-size={size}
         className={cn(
-          "flex h-8 w-fit min-w-0 items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent py-1 pr-2 pl-2.5 text-left text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-disabled:cursor-not-allowed data-disabled:opacity-50 data-placeholder:text-muted-foreground data-popup-open:border-ring data-[size=sm]:h-7 data-[size=sm]:rounded-[min(var(--radius-md),10px)] data-[size=sm]:py-0.5 dark:bg-input/30 dark:hover:bg-input/50",
+          "flex h-8 w-fit min-w-0 items-center justify-between gap-1.5 border border-input bg-background py-1 pr-2 pl-2.5 text-left text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:outline-1 focus-visible:-outline-offset-2 focus-visible:outline-ring data-disabled:cursor-not-allowed data-disabled:opacity-50 data-placeholder:text-muted-foreground data-popup-open:border-ring data-[size=sm]:h-7 data-[size=sm]:py-0.5",
           className,
         )}
         {...props}
@@ -69,7 +69,7 @@ function Select<Value extends string>({
         >
           <SelectPrimitive.Popup
             data-slot="select-content"
-            className="max-h-(--available-height) min-w-(--anchor-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-popover ring-1 ring-border duration-(--motion-fast) outline-none motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-open:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95"
+            className="max-h-(--available-height) min-w-(--anchor-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto border border-float-line bg-float py-1 text-popover-foreground duration-(--motion-fast) outline-none motion-safe:data-open:animate-in motion-safe:data-open:fade-in-0 motion-safe:data-open:zoom-in-95 motion-safe:data-closed:animate-out motion-safe:data-closed:fade-out-0 motion-safe:data-closed:zoom-out-95"
           >
             {items.map((item) => (
               <SelectPrimitive.Item
@@ -77,7 +77,7 @@ function Select<Value extends string>({
                 value={item.value}
                 disabled={item.disabled}
                 data-slot="select-item"
-                className="relative flex cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-sm leading-tight outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-45 data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                className="relative flex cursor-default items-center gap-2 py-1.5 pr-8 pl-3 text-sm leading-tight outline-none select-none data-disabled:pointer-events-none data-disabled:opacity-45 data-highlighted:bg-accent data-highlighted:text-accent-foreground"
               >
                 <SelectPrimitive.ItemText className="truncate">
                   {item.label}

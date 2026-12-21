@@ -14,5 +14,7 @@ export default defineConfig({
     strictPort: true,
     watch: { usePolling: process.env.STRATA_WATCH_POLL === "1" },
   },
+  // The content security policy only allows files from the app itself.
+  build: { assetsInlineLimit: 0 },
   clearScreen: false,
 });

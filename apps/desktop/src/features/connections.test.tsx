@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  summarizeOptions,
   ConnectionForm,
   defaultConnectionSecret,
   emptyConnection,
@@ -67,4 +68,13 @@ it("indicates a reusable session password without rendering the credential", () 
   );
   expect(markup).toContain('placeholder="Keep session password"');
   expect(markup).not.toContain("temporary-only");
+});
+
+describe("summarizeOptions", () => {
+  it("says what the closed section holds", () => {
+    expect(summarizeOptions(emptyConnection)).toBe("TLS prefer, independent sessions");
+    expect(summarizeOptions({ ...emptyConnection, kind: "sqlserver", folder: " Work " })).toBe(
+      "encryption on, independent sessions, folder Work",
+    );
+  });
 });

@@ -249,7 +249,7 @@ strata/
         │   ├── history/
         │   ├── agent-activity/
         │   └── settings/
-        └── styles/globals.css # Tailwind + shadcn tokens + Strata tokens (section 11.10)
+        └── styles/            # tokens, Tailwind mapping, and one sheet per area (section 11.10)
 ```
 
 The `strata` CLI ships inside the installer as a second `externalBin`, so one install gives app + CLI + MCP. Settings has an **Install CLI to PATH** action (symlink into `~/.local/bin` on macOS/Linux, a user-PATH entry on Windows).
@@ -424,7 +424,7 @@ id = "0193a0c2-…"           # uuid v7, stable
 name = "athena-dev"         # unique; what CLI and MCP use
 kind = "postgres"           # postgres | sqlserver | oracle
 env = "dev"                 # dev | staging | prod
-color = "#2e7d32"           # optional
+color = "#2e7d32"           # kept for older files, not shown in the UI
 folder = "work"             # optional grouping in the sidebar
 host = "localhost"
 port = 5432
@@ -485,7 +485,7 @@ Dense, keyboard-first, quiet. One window: explorer on the left, tabs on the righ
 ### 11.1 Connections
 
 - Dialog with per-kind fields, **Test connection** (shows server version and round-trip ms), and **Paste URL** that fills fields from `postgres://…`, `jdbc:sqlserver://…`, or an Oracle EZConnect string.
-- Folders, duplicate, delete (also removes the keychain entry), env tag and color.
+- Folders, duplicate, delete (also removes the keychain entry), env tag.
 
 ### 11.2 Editor (CodeMirror 6)
 
@@ -550,7 +550,7 @@ Explain plan per dialect: PostgreSQL `EXPLAIN` (text), SQL Server `SET SHOWPLAN_
 
 ### 11.8 Safety in the UI
 
-- Env colors everywhere: prod gets a red 3 px top bar, red tab dots and a red status-bar badge.
+- The bar where statements run takes the environment's color: Oro on staging and Terracota on production, next to the written name. The active tab and the explorer tag match it. Connections have no custom color, so a color always means an environment.
 - On prod, any statement not classified `Read` needs a confirmation dialog showing the SQL and connection name (Enter confirms, Esc cancels).
 - On every env, `UPDATE`/`DELETE` without `WHERE` needs confirmation.
 - Read-only connections set the session read-only; violations show a clear message.
@@ -559,7 +559,7 @@ Explain plan per dialect: PostgreSQL `EXPLAIN` (text), SQL Server `SET SHOWPLAN_
 ### 11.9 Settings and look
 
 - Settings: theme, fonts, fetch size, row cap, blank-line delimiter, statement timeout, prod confirmations, agent defaults, show system objects, **Install CLI to PATH**, **Copy MCP config** (JSON snippet with the absolute path of `strata` and `args: ["mcp"]`).
-- System UI font; editor/grid font stack `"JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace`. No web fonts (offline). Light/dark through CSS variables, following the OS unless overridden.
+- Bitter for titles, DM Sans for the interface, JetBrains Mono for SQL and values. The three ship inside the app, so it works offline ([ADR 0007](adr/0007-lummina-design-and-bundled-fonts.md)). Light/dark through CSS variables, following the OS unless overridden.
 
 ### 11.10 Design system (shadcn/ui)
 
@@ -567,14 +567,14 @@ shadcn/ui is the only component source, and every surface (app chrome, CodeMirro
 
 - **Setup:** `bunx --bun shadcn@latest init` for Vite with CSS variables, neutral base color, `components.json` committed. Add only what the app uses: button, input, textarea, label, select, checkbox, switch, radio-group, toggle-group, tabs, dialog, alert-dialog, sheet, popover, dropdown-menu, context-menu, command, tooltip, badge, separator, scroll-area, resizable, skeleton, sonner, kbd.
 - **Tokens:** `styles/tokens.css` defines the light and dark palettes, typography, spacing, and Strata's environment, editor, and grid roles. `styles/globals.css` maps those values to Tailwind and shadcn utilities. See [the design system](DESIGN.md) for the complete palette and usage.
-- **Density:** desktop-compact. Text 13 px (12 px secondary), toolbar controls 28 px high, dialog controls 32 px, 4 px spacing grid, `--radius` 6 px, lucide icons 16 px at stroke 1.75. Set these once as shadcn component variants (for example `size="sm"` as default), never per call site.
+- **Density:** desktop-compact. Text 13 px (12 px secondary), bar controls 28 px high, dialog controls 32 px, 4 px spacing grid, no rounded corners, lucide icons 16 px at stroke 1.75. Set these once as shadcn component variants (for example `size="sm"` as default), never per call site.
 - **Rules:**
   - No raw colors (hex, rgb, oklch) or arbitrary Tailwind values in feature code; only token-backed utilities. `./x check` greps `features/` and fails on violations.
   - Feature code imports from `components/ui` and `components/` only; primitive libraries are imported nowhere else.
   - One pattern per job: destructive confirmations use `AlertDialog`, transient feedback uses `sonner`, loading uses `Skeleton`, empty states use the shared `EmptyState`, menus show shortcuts with `Kbd`.
   - Every interactive element is keyboard reachable with a visible `--ring` focus outline; icon-only buttons have a tooltip naming the action and its shortcut.
   - Every screen is checked in light and dark before a UI milestone closes.
-- **Non-shadcn surfaces:** `theme/glide.ts` builds Glide's `Theme` from computed CSS variables and rebuilds it on theme change; `theme/codemirror.ts` builds `EditorView.theme` and a `HighlightStyle` from the same tokens. Env colors drive the prod top bar, tab dots and status badge.
+- **Non-shadcn surfaces:** `theme/glide.ts` builds Glide's `Theme` from computed CSS variables and rebuilds it on theme change; `theme/codemirror.ts` builds `EditorView.theme` and a `HighlightStyle` from the same tokens. `components/grid-header.ts` paints the column headers.
 - **`docs/DESIGN.md`:** token table, component inventory, patterns with do/don't examples, and light/dark screenshots of the main screens taken in browser mode.
 
 ## 12. IPC contract (Tauri ↔ frontend)

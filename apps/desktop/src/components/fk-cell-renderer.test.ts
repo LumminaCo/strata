@@ -27,14 +27,17 @@ function sampleFkCell(align: "left" | "right" = "right", displayData = "130"): F
 
 describe("fk cell renderer", () => {
   it("computes button bounds and hit-tests pointer coordinates", () => {
-    const rect = fkButtonRect(140, 25);
+    const rect = fkButtonRect(140, 25, "left");
     expect(rect).toEqual({ x: 118, y: 4, width: 18, height: 18 });
-    expect(isPointInFkButton(125, 12, 140, 25)).toBe(true);
-    expect(isPointInFkButton(118, 4, 140, 25)).toBe(true);
-    expect(isPointInFkButton(136, 22, 140, 25)).toBe(true);
-    expect(isPointInFkButton(50, 12, 140, 25)).toBe(false);
-    expect(isPointInFkButton(117, 12, 140, 25)).toBe(false);
-    expect(fkButtonRect(20, 25)).toBeNull();
+    expect(isPointInFkButton(125, 12, 140, 25, "left")).toBe(true);
+    expect(isPointInFkButton(118, 4, 140, 25, "left")).toBe(true);
+    expect(isPointInFkButton(136, 22, 140, 25, "left")).toBe(true);
+    expect(isPointInFkButton(50, 12, 140, 25, "left")).toBe(false);
+    expect(isPointInFkButton(117, 12, 140, 25, "left")).toBe(false);
+    expect(fkButtonRect(20, 25, "left")).toBeNull();
+    // Right-aligned values keep the button on the left.
+    expect(isPointInFkButton(12, 12, 140, 25, "right")).toBe(true);
+    expect(isPointInFkButton(125, 12, 140, 25, "right")).toBe(false);
   });
 
   it("matches foreign-key custom cells and draws text + interactive button", () => {
@@ -58,11 +61,14 @@ describe("fk cell renderer", () => {
       closePath: vi.fn(),
       moveTo: vi.fn(),
       lineTo: vi.fn(),
-      quadraticCurveTo: vi.fn(),
-      fill: vi.fn(),
+      fillRect: vi.fn(),
       stroke: vi.fn(),
       fillText,
-      measureText: (text: string) => ({ width: text.length * 7 }),
+      measureText: (text: string) => ({
+        width: text.length * 7,
+        actualBoundingBoxAscent: 0,
+        actualBoundingBoxDescent: 0,
+      }),
       fillStyle: "",
       strokeStyle: "",
       font: "",
@@ -94,7 +100,7 @@ describe("fk cell renderer", () => {
         rect: { x: 100, y: 50, width: 140, height: 25 },
         highlighted: false,
         hoverAmount: 1,
-        hoverX: 126,
+        hoverX: 12,
         hoverY: 12,
         cellFillColor: "#ffffff",
         imageLoader: {} as never,
@@ -110,7 +116,7 @@ describe("fk cell renderer", () => {
     );
 
     expect(overrideCursor).toHaveBeenCalledWith("pointer");
-    expect(fillText).toHaveBeenCalledWith("130", 100 + 118 - 6, 50 + 12.5);
+    expect(fillText).toHaveBeenCalledWith("130", 100 + 140 - 9, 50 + 12.5);
     expect(fkCellRenderer.measure?.(ctx, cell, theme)).toBeGreaterThan(21 + 18 + 18);
   });
 });

@@ -5,6 +5,8 @@ import {
   ActivitySidebar,
   auditStatusTone,
   buildActivityFeed,
+  describeActivity,
+  formatDay,
   formatDuration,
   formatHistoryTime,
   isCredentialOmittedSql,
@@ -63,6 +65,7 @@ const sampleHistory: HistoryItem[] = [
     durationMs: 12,
     rows: 200,
     status: "ok",
+    error: null,
   },
   {
     id: 11,
@@ -73,6 +76,7 @@ const sampleHistory: HistoryItem[] = [
     durationMs: 35,
     rows: 1,
     status: "ok",
+    error: null,
   },
   {
     id: 12,
@@ -83,6 +87,7 @@ const sampleHistory: HistoryItem[] = [
     durationMs: 8,
     rows: 5,
     status: "ok",
+    error: null,
   },
 ];
 
@@ -189,8 +194,47 @@ describe("activity sidebar helpers", () => {
   });
 });
 
+describe("activity entries", () => {
+  it("groups by calendar day", () => {
+    const now = new Date(2026, 10, 27, 0, 30).getTime();
+    expect(formatDay(now - 60_000, now)).toBe("Today");
+    expect(formatDay(now - 3_600_000, now)).toBe("Yesterday");
+    expect(formatDay(new Date(2025, 0, 15).getTime(), now)).toContain("2025");
+  });
+
+  it("says who ran it, what came back and why it did not go through", () => {
+    const [query] = buildActivityFeed(sampleHistory, [], { actorFilter: "user" }).slice(-1);
+    expect(describeActivity(query!, sampleProfiles[0])).toMatchObject({
+      who: "You",
+      problem: undefined,
+      summary: "Pagila Dev, 200 rows, 12 ms",
+    });
+    const failed = {
+      ...query!,
+      kind: "query" as const,
+      item: {
+        ...sampleHistory[0]!,
+        status: "error",
+        rows: 0,
+        error: 'relation "x" does not exist',
+      },
+    };
+    expect(describeActivity(failed, sampleProfiles[0])).toMatchObject({
+      problem: 'relation "x" does not exist',
+      summary: "Pagila Dev, failed in 12 ms",
+    });
+    const denied = buildActivityFeed([], [sampleAudit[1]], { actorFilter: "agent" })[0]!;
+    expect(describeActivity(denied, sampleProfiles[1])).toMatchObject({
+      who: "Cursor",
+      tool: "run_write",
+      problem: "Denied. Write access is disabled for this connection",
+      summary: "Analytics Prod, 1 ms",
+    });
+  });
+});
+
 describe("ActivitySidebar rendering", () => {
-  it("renders right sidebar structure with Activity/Pinned tabs, actor filters, and connection scope pills", () => {
+  it("renders the history and pinned tabs with the actor and connection filters", () => {
     const markup = renderToStaticMarkup(
       <ActivitySidebar
         open
@@ -208,16 +252,16 @@ describe("ActivitySidebar rendering", () => {
     );
 
     expect(markup).toContain('aria-label="Activity"');
-    expect(markup).toContain('aria-label="Collapse activity"');
+    expect(markup).toContain('aria-label="Close activity"');
     expect(markup).toContain('role="tablist"');
-    expect(markup).toContain("Activity");
-    expect(markup).toContain("Pinned");
+    expect(markup).toContain("History");
+    expect(markup).toContain("Pinned queries");
     expect(markup).toContain('aria-label="Activity source filter"');
     expect(markup).toContain("All");
     expect(markup).toContain("You");
-    expect(markup).toContain("Agent");
+    expect(markup).toContain("Agents");
     expect(markup).toContain("All connections");
-    expect(markup).toContain("Pagila Dev");
+    expect(markup).toContain('aria-label="Connection filter"');
     expect(markup).toContain('aria-label="Search activity"');
   });
 });

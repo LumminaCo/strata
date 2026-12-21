@@ -386,13 +386,13 @@ export function TableData({
       )}
       <div className="table-data-status" role="status">
         <span>
-          {result?.rows.length ?? 0} loaded
+          {(result?.rows.length ?? 0).toLocaleString("en-US")} rows loaded
           {count !== undefined
-            ? ` · ${String(count)} total`
+            ? ` of ${Number(count).toLocaleString("en-US")}`
             : entry.object.rows !== null
-              ? ` · ${entry.object.rows} estimated`
+              ? ` of about ${entry.object.rows.toLocaleString("en-US")}`
               : ""}
-          {fetching ? " · Fetching rows…" : ""}
+          {fetching ? ". Fetching rows…" : ""}
         </span>
         {result?.cache && (
           <QueryCacheBadge
@@ -411,7 +411,7 @@ export function TableData({
           />
         )}
         {result?.more && (
-          <Button variant="ghost" size="xs" disabled={busy} onClick={() => void fetchRows()}>
+          <Button variant="link" size="xs" disabled={busy} onClick={() => void fetchRows()}>
             Fetch more
           </Button>
         )}

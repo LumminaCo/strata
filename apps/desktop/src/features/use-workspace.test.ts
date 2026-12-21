@@ -5,6 +5,7 @@ import {
   applyActivityChanges,
   applyResultStart,
   canReuseSessionPassword,
+  changesOnlyAgentAccess,
   beginQueryActivity,
   finishQueryActivity,
   idle,
@@ -45,7 +46,7 @@ function activityWithOneResult(): Activity {
   return {
     ...withResult,
     results: withResult.results.map((item) => ({ ...item, more: true })),
-    messages: [{ level: "info", text: "1 statements completed · 5 ms" }],
+    messages: [{ level: "info", text: "1 statement completed in 5 ms", at: 0 }],
     elapsed: 5,
   };
 }
@@ -240,7 +241,7 @@ describe("result tab activity transitions", () => {
       { keepResults: false, resultSets: 1, cancelled: false },
     );
     expect(done.messages.at(-1)?.text).toBe(
-      "1 statements completed · 2 ms (cached · originally 840 ms)",
+      "1 statement completed in 2 ms (cached, originally 840 ms)",
     );
   });
 });
@@ -351,5 +352,24 @@ describe("closing database sessions", () => {
     const lost = Promise.reject(new Error("Timed out"));
     await expect(settleWithin([lost, Promise.resolve()], 60_000)).resolves.toBeUndefined();
     await expect(settleWithin([new Promise(() => {})], 5)).resolves.toBeUndefined();
+  });
+});
+
+describe("changesOnlyAgentAccess", () => {
+  const saved: Connection = { ...emptyConnection, id: "pagila", name: "Pagila", host: "db" };
+
+  it("keeps sessions open when only agent permissions change", () => {
+    expect(
+      changesOnlyAgentAccess(saved, { ...saved, agentAccess: "write", allowAgentDdl: true }),
+    ).toBe(true);
+  });
+
+  it("closes them for anything a session depends on", () => {
+    expect(changesOnlyAgentAccess(undefined, saved)).toBe(false);
+    expect(changesOnlyAgentAccess(saved, { ...saved, host: "other" })).toBe(false);
+    expect(changesOnlyAgentAccess(saved, { ...saved, readOnly: true })).toBe(false);
+    expect(changesOnlyAgentAccess(saved, { ...saved, agentAccess: "read", env: "prod" })).toBe(
+      false,
+    );
   });
 });

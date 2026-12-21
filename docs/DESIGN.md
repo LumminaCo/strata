@@ -1,81 +1,92 @@
 # Strata design system
 
-Strata's [logo](../dev/strata-logo.png) combines a three-layer database stack with a SQL table. Its blue palette carries through the workspace. The toolbar pairs the mark with the Strata wordmark and places it on a Frost tile for legibility in both themes.
+Strata uses the Lummina design system: ink on warm paper, square corners, ruled lines instead of boxes, and Bitter titles. The [logo](../dev/strata-logo.svg) keeps its three-layer stack and table grid in the same palette. The app icons are rendered from that file.
 
-[Token definitions](../apps/desktop/src/styles/tokens.css) supply the light and dark values for the workspace, CodeMirror, and Glide. [Tailwind aliases](../apps/desktop/src/styles/globals.css) connect those values to the locally owned shadcn Nova components. The toolbar theme control cycles through system, light, and dark.
+[Tokens](../apps/desktop/src/styles/tokens.css) supply the light and dark values for the workspace, CodeMirror, and Glide. [Tailwind aliases](../apps/desktop/src/styles/globals.css) connect them to the locally owned shadcn components. The styles are split by area: `workspace.css`, `results.css`, `panels.css`, and `dialogs.css`.
+
+![Strata workspace in light theme](screenshots/redesign-workspace-light.png)
 
 ## Color
 
-| Brand token     | Hex       |
-| --------------- | --------- |
-| `--brand-blue`  | `#3769D4` |
-| `--brand-ink`   | `#2954AD` |
-| `--brand-navy`  | `#173C6A` |
-| `--brand-frost` | `#EAF2FF` |
+Nine values make up the whole palette. Every other tone is one of them mixed with another through `color-mix`.
 
-| Semantic token         | Light     | Dark      | Apply to                                               |
-| ---------------------- | --------- | --------- | ------------------------------------------------------ |
-| `--background`         | `#FFFFFF` | `#101827` | Editor, result cells, main content                     |
-| `--surface`            | `#F5F8FC` | `#151F31` | Toolbar, explorer, status bar, grid headers            |
-| `--popover`            | `#FFFFFF` | `#1B2940` | Dialogs and floating panels                            |
-| `--foreground`         | `#18243A` | `#EDF3FC` | Body text and labels                                   |
-| `--muted`              | `#EDF2F8` | `#1F2D44` | Quiet controls and hover fills                         |
-| `--muted-foreground`   | `#52627A` | `#A7B5CA` | Metadata, placeholders, comments, NULL values          |
-| `--border`             | `#DBE3EF` | `#2B3B54` | Panel dividers and grid rules                          |
-| `--input`              | `#7B8BA3` | `#69809E` | Text field and select outlines                         |
-| `--primary`            | `#2954AD` | `#9AB7FF` | Primary action and active grid outline                 |
-| `--primary-hover`      | `#21458F` | `#B6CAFF` | Primary action on hover                                |
-| `--primary-foreground` | `#FFFFFF` | `#102045` | Text and icons on primary fills                        |
-| `--ring`               | `#3769D4` | `#A2BDFF` | Keyboard focus                                         |
-| `--accent`             | `#E5EEFF` | `#233A66` | Selected controls, result cells                        |
-| `--accent-foreground`  | `#234A9C` | `#B8CCFF` | Selected labels and links                              |
-| `--selection`          | `#A8CBFF` | `#2B56A3` | Text selection in the SQL editor                       |
-| `--env-dev`            | `#176446` | `#86D5AD` | Development                                            |
-| `--env-staging`        | `#805200` | `#F0C46B` | Staging                                                |
-| `--env-prod`           | `#AD273C` | `#FF9AA9` | Production                                             |
-| `--destructive`        | `#B12B3B` | `#FF9DA9` | Destructive controls, invalid fields, SQL diagnostics  |
+| Token           | Hex       | Role                                                       |
+| --------------- | --------- | ---------------------------------------------------------- |
+| `--noche`       | `#1C1712` | Ink, header, explorer, dark background                     |
+| `--noche-2`     | `#2A221A` | Raised surface on Noche                                    |
+| `--terracota`   | `#D4622A` | Active marker, foreign keys, production, dangerous actions |
+| `--oro`         | `#E8A832` | Highlights, primary keys, staging, primary action in dark  |
+| `--crema`       | `#FAF6F0` | Light background, text on Noche                            |
+| `--crema-2`     | `#F0E9DF` | Raised surface on Crema                                    |
+| `--linea`       | `#E3DACE` | Hairlines                                                  |
+| `--arena`       | `#6B655D` | Secondary text on Crema                                    |
+| `--arena-claro` | `#C4BDB4` | Secondary text on Noche                                    |
 
-CodeMirror reads the `--editor-*` and `--syntax-*` tokens. Keywords are violet, strings green, numbers copper, identifiers neutral, and functions blue. Glide resolves `--grid-*` aliases to the same palette and rebuilds its theme when the app switches modes.
+Terracota is too light for small text on Crema. Use `--destructive` for error text and `--marker` for stripes and underlines.
+
+The header, the explorer, and the settings navigation stay on Noche in both themes. Give a container the `on-noche` class to switch its tokens.
+
+### Environments
+
+The bar where statements run and its active tab share the `--ground` tokens. `data-env` on the workspace sets them.
+
+| Environment | Bar               | Also shown as                       |
+| ----------- | ----------------- | ----------------------------------- |
+| Development | Surface           | Outlined tag                        |
+| Staging     | Oro, Noche text   | Oro tag and the word Staging        |
+| Production  | Terracota, Noche text | Terracota tag, warning icon and the word Production |
+
+![Confirming a write on production in dark theme](screenshots/redesign-production-dark.png)
 
 ## Typography and density
 
-| Role          | Size and weight                          | Usage                                    |
-| ------------- | ---------------------------------------- | ---------------------------------------- |
-| Caption       | 11 px, regular                           | Status and supplemental metadata         |
-| Label         | 12 px, regular or semibold               | Secondary labels, grid cells and headers |
-| UI            | 13 px, regular or medium                 | Body copy, toolbar actions, fields       |
-| Compact title | 15 px, semibold                          | Workspace brand and panel headings       |
-| Dialog title  | 16 px, medium                            | Dialog and confirmation headings         |
-| SQL           | 13 px default, regular, 1.65 line height | Editor text, adjustable in settings      |
+| Role          | Font and size                        | Usage                                  |
+| ------------- | ------------------------------------ | -------------------------------------- |
+| Display       | Bitter 34 px, 44 px on the home page | Table names, home                      |
+| Dialog title  | Bitter 26 px                         | Dialogs. `em` sets the key word in Terracota |
+| Section title | Bitter 18 px                         | Settings sections, connection folders  |
+| Name          | Bitter 15 px                         | Active connection                      |
+| UI            | DM Sans 13 px                        | Body copy, actions, fields             |
+| Label         | DM Sans 12 px                        | Status bar, table headings, metadata   |
+| SQL           | JetBrains Mono 13 px, line height 1.65 | Editor, adjustable in settings       |
 
-Use the operating system's UI font with the sans-serif fallback. SQL and tabular values prefer JetBrains Mono, then Cascadia Mono, Menlo, Consolas, and the platform monospace. The font stacks use locally available fonts so the desktop app works offline.
+The fonts are bundled and load from the app itself. The content security policy blocks `data:` URLs, so the build never inlines them.
 
-| Foundation   | Values                                                              | Usage                                                                                     |
-| ------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Spacing      | 4 px base. Common steps are 4, 8, 12, 16, 24, and 32 px.            | Icon gaps, related controls, panel insets, dialog padding                                 |
-| Controls     | 28 px compact, 32 px standard                                       | Toolbar and inline actions, form fields and standard dialog buttons                       |
-| Results grid | 25 px rows, 29 px header                                            | Readable, compact tabular data                                                            |
-| Radius       | 6 px base                                                           | Controls. Dialogs use the larger `rounded-xl` radius.                                     |
-| Icons        | Lucide, 16 px at 1.75 stroke by default                             | Pair an icon with a label or give an icon-only control an accessible name.                |
-| Elevation    | Divider for docked panes, `--elevation-popover` for floating layers | Dialogs and popovers                                                                      |
-| Motion       | 100 ms for dialogs and button color feedback                        | Dialog transitions and button press movement follow the system reduced-motion preference. |
+| Foundation   | Values                                                                              |
+| ------------ | ----------------------------------------------------------------------------------- |
+| Spacing      | 4 px base                                                                           |
+| Controls     | 28 px in bars, 32 px in forms, 36 px for the main action of a page                  |
+| Results grid | 26 px rows, 32 px header                                                            |
+| Rules        | 1 px hairline between rows, 1 px ink under table headings, 3 px double under titles |
+| Corners      | Square                                                                              |
+| Elevation    | None. Floating layers have an ink border                                            |
+| Icons        | Lucide, 13–16 px                                                                    |
+| Motion       | 100 ms, off when the system asks for reduced motion                                 |
 
-## Components and states
+## Patterns
 
-| Component                  | Pattern                                                                                                                                           |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Button                     | Use the filled primary variant for the main action, ghost for toolbar tools, and destructive for actions such as removing a connection.           |
-| Badge                      | Use a written environment label alongside its color. A production tab also applies a strip across the top of the window.                          |
-| Dialog and AlertDialog     | Use a dialog for focused tasks such as editing a connection. Use a confirmation for consequential actions such as discarding an open transaction. |
-| Input, Label, NativeSelect | Pair fields with visible labels and surface invalid states next to the field.                                                                     |
-| Resizable                  | Keep editor and result panes docked with a keyboard-accessible separator.                                                                         |
-| CodeMirror and Glide       | Keep errors and database notices in Messages so SQL and results stay available. Use muted text for NULL values.                                   |
+| Pattern          | Rule                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------- |
+| Active item      | 3 px Terracota stripe on the left in lists, 2 px underline in tabs                                            |
+| Problem          | The same stripe beside a failed query or a denied agent call, with the reason written out                     |
+| Keys             | A solid Oro block is a primary key. A hollow Terracota frame with a stem is a foreign key                     |
+| Relations        | The Structure tab draws the same two shapes at the ends of each line                                          |
+| Primary action   | One filled button per view. Secondary actions are outlined, underlined, or plain text                         |
+| Dangerous action | Terracota fill, labeled with what it does and where, such as "Run on production"                              |
+| Segmented        | Use for two to four short options that fit on one line                                                        |
+| Narrow windows   | The bar drops Explain and Format to its menu below 760 px and moves the connection to a second row below 640 px |
 
-Use token-backed utilities in feature code and keep Base UI primitives inside the owned components. Preserve a visible keyboard focus indication and the written status for state colors.
+Feature code uses tokens only. Keep Base UI primitives inside `components/ui`, a visible focus outline on every control, and a written state next to every color.
+
+![Table relations in light theme](screenshots/redesign-table-light.png)
+
+![Queries and agent calls in light theme](screenshots/redesign-activity-light.png)
+
+![Strata workspace in dark theme](screenshots/redesign-workspace-dark.png)
 
 ## Milestone screenshots
 
-These screenshots record earlier workspace milestones.
+These screenshots record earlier milestones, before the Lummina design.
 
 ## M8 production and transactions
 

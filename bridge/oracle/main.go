@@ -192,10 +192,18 @@ func (s *bridge) call(method string, p params) (any, error) {
 		c.interrupt()
 		return true, nil
 	}
+	if method == "close" {
+		c.interrupt()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return nil, failure{Code: "connect", Message: "Oracle session has closed"}
+	}
+	if method == "rollback" && c.reset.Load() {
+		c.closeQuery()
+		c.tx = nil
+		return true, nil
 	}
 	if method != "close" && c.reset.Swap(false) {
 		c.closeQuery()
@@ -243,13 +251,21 @@ func (s *bridge) call(method string, p params) (any, error) {
 		if c.tx != nil {
 			return nil, failure{Code: "config", Message: "An Oracle transaction is already active"}
 		}
-		tx, err := c.conn.BeginTx(context.Background(), nil)
+		ctx, finish := c.withTimeout(p.Timeout, 10*time.Second)
+		defer finish()
+		tx, err := c.conn.BeginTx(ctx, nil)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, err
 		}
 		if c.readOnly {
-			if _, err := tx.ExecContext(context.Background(), "SET TRANSACTION READ ONLY"); err != nil {
+			if _, err := tx.ExecContext(ctx, "SET TRANSACTION READ ONLY"); err != nil {
 				_ = tx.Rollback()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				return nil, err
 			}
 		}
@@ -262,24 +278,45 @@ func (s *bridge) call(method string, p params) (any, error) {
 		}
 		tx := c.tx
 		c.tx = nil
-		if method == "commit" {
-			return true, tx.Commit()
+		fallback := 10 * time.Second
+		if method == "rollback" {
+			fallback = 5 * time.Second
 		}
-		return true, tx.Rollback()
+		ctx, finish := c.withTimeout(0, fallback)
+		defer finish()
+		var err error
+		if method == "commit" {
+			err = tx.Commit()
+		} else {
+			err = tx.Rollback()
+		}
+		if err != nil && ctx.Err() != nil {
+			return true, ctx.Err()
+		}
+		return true, err
 	case "set_read_only":
 		c.readOnly = p.Enabled
 		return true, nil
 	case "ping":
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return true, c.conn.PingContext(ctx)
+		ctx, finish := c.withTimeout(0, 5*time.Second)
+		defer finish()
+		err := c.conn.PingContext(ctx)
+		if err != nil && ctx.Err() != nil {
+			return true, ctx.Err()
+		}
+		return true, err
 	case "dbms_output":
 		c.closeQuery()
 		call := "BEGIN DBMS_OUTPUT.DISABLE; END;"
 		if p.Enabled {
 			call = "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;"
 		}
-		_, err := c.exec(context.Background(), call)
+		ctx, finish := c.withTimeout(0, 10*time.Second)
+		defer finish()
+		_, err := c.exec(ctx, call)
+		if err != nil && ctx.Err() != nil {
+			return true, ctx.Err()
+		}
 		if err == nil {
 			c.output = p.Enabled
 		}
@@ -290,7 +327,12 @@ func (s *bridge) call(method string, p params) (any, error) {
 		if schema == "" || strings.ContainsAny(schema, "\"\x00") {
 			return nil, failure{Code: "config", Message: "Invalid Oracle schema name"}
 		}
-		_, err := c.exec(context.Background(), fmt.Sprintf(`ALTER SESSION SET CURRENT_SCHEMA = "%s"`, schema))
+		ctx, finish := c.withTimeout(0, 10*time.Second)
+		defer finish()
+		_, err := c.exec(ctx, fmt.Sprintf(`ALTER SESSION SET CURRENT_SCHEMA = "%s"`, schema))
+		if err != nil && ctx.Err() != nil {
+			return true, ctx.Err()
+		}
 		if err == nil {
 			c.schema = schema
 		}
@@ -378,9 +420,31 @@ func (c *connection) interrupt() {
 	}
 }
 
+func (c *connection) withTimeout(ms uint32, fallback time.Duration) (context.Context, func()) {
+	limit := fallback
+	if ms > 0 {
+		limit = time.Duration(ms) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	c.cancelMu.Lock()
+	c.cancel = cancel
+	c.cancelMu.Unlock()
+	stop := c.monitor(ctx)
+	return ctx, func() {
+		stop()
+		c.cancelMu.Lock()
+		c.cancel = nil
+		c.cancelMu.Unlock()
+		cancel()
+	}
+}
+
 func (c *connection) monitor(ctx context.Context) func() {
 	done := make(chan struct{})
-	socket := c.socket.current()
+	var initial net.Conn
+	if c.socket != nil {
+		initial = c.socket.current()
+	}
 	go func() {
 		select {
 		case <-done:
@@ -392,8 +456,16 @@ func (c *connection) monitor(ctx context.Context) func() {
 		select {
 		case <-done:
 		case <-timer.C:
+			var socket net.Conn
+			if c.socket != nil {
+				socket = c.socket.current()
+			}
+			if socket == nil {
+				socket = initial
+			}
 			if socket != nil {
 				c.reset.Store(true)
+				_ = socket.SetDeadline(time.Now())
 				_ = socket.Close()
 			}
 		}
@@ -451,7 +523,7 @@ func (c *connection) execute(p params) (executeResult, error) {
 	if c.tx != nil {
 		rows, err = c.tx.QueryContext(ctx, p.SQL, bind...)
 	} else if c.readOnly {
-		c.implicitReadOnly, err = c.conn.BeginTx(context.Background(), nil)
+		c.implicitReadOnly, err = c.conn.BeginTx(ctx, nil)
 		if err == nil {
 			_, err = c.implicitReadOnly.ExecContext(ctx, "SET TRANSACTION READ ONLY")
 		}

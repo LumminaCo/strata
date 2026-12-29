@@ -100,3 +100,50 @@ func TestConnectErrorPreservesOracleDiagnostics(t *testing.T) {
 		t.Fatalf("unexpected generic transport error: %+v", transport)
 	}
 }
+
+func TestRollbackAfterResetSkipsReconnect(t *testing.T) {
+	b := bridge{connections: make(map[uint64]*connection)}
+	c := &connection{}
+	c.reset.Store(true)
+	b.connections[9] = c
+
+	reply := b.handle(request{
+		ID:     50,
+		Method: "rollback",
+		Params: json.RawMessage(`{"conn_id":9}`),
+	})
+	if reply.Error != nil || reply.Result != true {
+		t.Fatalf("expected rollback after reset to succeed immediately: %+v", reply)
+	}
+	if !c.reset.Load() {
+		t.Fatalf("expected reset flag to remain set until next real query or close")
+	}
+}
+
+func TestCloseInterruptsActiveContextBeforeLocking(t *testing.T) {
+	b := bridge{connections: make(map[uint64]*connection)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	c := &connection{cancel: cancel, closed: true}
+	c.mu.Lock()
+	b.connections[10] = c
+
+	done := make(chan response, 1)
+	go func() {
+		done <- b.handle(request{
+			ID:     51,
+			Method: "close",
+			Params: json.RawMessage(`{"conn_id":10}`),
+		})
+	}()
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		c.mu.Unlock()
+		t.Fatalf("expected close to interrupt active context before acquiring connection lock")
+	}
+	c.mu.Unlock()
+	<-done
+}

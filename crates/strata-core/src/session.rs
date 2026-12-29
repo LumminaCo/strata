@@ -238,10 +238,24 @@ impl Core {
                 "Use the transaction controls in manual mode",
             ));
         }
+        let deadline = statement_deadline(session.limits.timeout_ms);
         state.discard().await?;
         if state.manual && !state.transaction_open {
             let cancel = cancellation.unwrap_or(&session.closed);
-            state.connection.begin_cancellable(cancel).await?;
+            match deadline {
+                Some(at) => {
+                    match tokio::time::timeout_at(at, state.connection.begin_cancellable(cancel))
+                        .await
+                    {
+                        Ok(result) => result?,
+                        Err(_) => {
+                            state.broken = true;
+                            return Err(CoreError::Timeout);
+                        }
+                    }
+                }
+                None => state.connection.begin_cancellable(cancel).await?,
+            }
             state.transaction_open = true;
             state.transaction_failed = false;
         }
@@ -249,7 +263,32 @@ impl Core {
             return Err(CoreError::Cancelled);
         }
         let cancel = session.closed.child_token();
-        let stream = state.connection.execute(sql, cancel.clone()).await?;
+        let stream = {
+            let exec = state.connection.execute(sql, cancel.clone());
+            let sleep = sleep_until_deadline(deadline);
+            tokio::select! {
+                biased;
+                _ = async {
+                    match cancellation {
+                        Some(run) => tokio::select! {
+                            () = run.cancelled() => (),
+                            () = session.closed.cancelled() => (),
+                        },
+                        None => session.closed.cancelled().await,
+                    }
+                } => {
+                    cancel.cancel();
+                    state.broken = true;
+                    return Err(CoreError::Cancelled);
+                }
+                () = sleep => {
+                    cancel.cancel();
+                    state.broken = true;
+                    return Err(CoreError::Timeout);
+                }
+                result = exec => result?,
+            }
+        };
         let cursor = Uuid::now_v7();
         state.cursor = Some(Cursor {
             id: cursor,
@@ -263,7 +302,7 @@ impl Core {
             changes_context: statement.kind_hint == StmtClass::Session,
             next_columns: None,
         });
-        let read = self.read(&session, &mut state, cursor, count, cancellation);
+        let read = self.read(&session, &mut state, cursor, count, cancellation, deadline);
         read.await
     }
 
@@ -282,8 +321,9 @@ impl Core {
             return Err(CoreError::config("Fetch size must be positive"));
         }
         let session = self.session(session).await?;
+        let deadline = statement_deadline(session.limits.timeout_ms);
         let mut state = session.state.lock().await;
-        self.read(&session, &mut state, cursor, count, cancellation)
+        self.read(&session, &mut state, cursor, count, cancellation, deadline)
             .await
     }
 
@@ -294,6 +334,7 @@ impl Core {
         id: Uuid,
         count: usize,
         cancellation: Option<&CancellationToken>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Batch> {
         session.ensure_open(state)?;
         let cursor = state
@@ -312,6 +353,7 @@ impl Core {
                 count,
                 session.limits.row_cap.saturating_sub(retained),
                 cancellation,
+                deadline,
             )
             .await;
         *session.active.lock().await = None;
@@ -321,7 +363,18 @@ impl Core {
                 .as_ref()
                 .is_some_and(|cursor| cursor.changes_context && cursor.stream.is_none())
         {
-            state.resolution_path = state.connection.resolution_path().await?;
+            state.resolution_path = match deadline {
+                Some(at) => {
+                    match tokio::time::timeout_at(at, state.connection.resolution_path()).await {
+                        Ok(path) => path?,
+                        Err(_) => {
+                            state.broken = true;
+                            return Err(CoreError::Timeout);
+                        }
+                    }
+                }
+                None => state.connection.resolution_path().await?,
+            };
         }
         if state.transaction_open
             && (result.is_err() || result.as_ref().is_ok_and(|batch| batch.capped))
@@ -366,8 +419,16 @@ impl Core {
         if let Some(previous) = state.cursor.replace(next) {
             state.previous.insert(previous.id, previous);
         }
-        self.read(&session, &mut state, next_id, count.max(1), cancellation)
-            .await
+        let deadline = statement_deadline(session.limits.timeout_ms);
+        self.read(
+            &session,
+            &mut state,
+            next_id,
+            count.max(1),
+            cancellation,
+            deadline,
+        )
+        .await
     }
 
     pub async fn set_manual_transactions(&self, session: Uuid, manual: bool) -> Result<()> {
@@ -689,6 +750,7 @@ impl SessionState {
         count: usize,
         cap: usize,
         cancellation: Option<&CancellationToken>,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Batch> {
         let cursor = self
             .cursor
@@ -697,6 +759,8 @@ impl SessionState {
         let from = cursor.delivered;
         let target = from.saturating_add(count).min(cap);
         let mut messages = Vec::new();
+        let sleep = sleep_until_deadline(deadline);
+        tokio::pin!(sleep);
         while cursor.next_columns.is_none() && (cursor.rows.len() < target || cap == 0) {
             let Some(stream) = cursor.stream.as_mut() else {
                 break;
@@ -718,6 +782,13 @@ impl SessionState {
                     self.broken |= result.is_err();
                     result?;
                     return Err(CoreError::Cancelled);
+                }
+                () = &mut sleep => {
+                    cursor.cancel.cancel();
+                    let result = cancel_and_drain(self.connection.cancel_handle(), stream).await;
+                    cursor.stream = None;
+                    self.broken |= result.is_err();
+                    return Err(CoreError::Timeout);
                 }
                 event = stream.next() => event,
             };
@@ -774,6 +845,18 @@ impl SessionState {
             affected: cursor.affected,
             messages,
         })
+    }
+}
+
+fn statement_deadline(timeout_ms: u32) -> Option<tokio::time::Instant> {
+    (timeout_ms > 0)
+        .then(|| tokio::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms)))
+}
+
+async fn sleep_until_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending::<()>().await,
     }
 }
 
@@ -1184,5 +1267,209 @@ mod tests {
             core.get_cell(session, cached_cursor, 0, 0).await.unwrap(),
             Cell::Text(long)
         );
+    }
+
+    struct HungDriver {
+        hang_begin: bool,
+        ignore_cancel: bool,
+        hang_cancel_handle: bool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct HungConnection {
+        hang_begin: bool,
+        ignore_cancel: bool,
+        hang_cancel_handle: bool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl Driver for HungDriver {
+        fn kind(&self) -> DbKind {
+            DbKind::Postgres
+        }
+
+        async fn connect(
+            &self,
+            _profile: &Profile,
+            _secret: &Secret,
+        ) -> Result<Box<dyn DbConnection>> {
+            Ok(Box::new(HungConnection {
+                hang_begin: self.hang_begin,
+                ignore_cancel: self.ignore_cancel,
+                hang_cancel_handle: self.hang_cancel_handle,
+                cancelled: Arc::clone(&self.cancelled),
+            }))
+        }
+
+        async fn introspector(
+            &self,
+            _profile: &Profile,
+            _secret: &Secret,
+        ) -> Result<Box<dyn Introspector>> {
+            Err(CoreError::config("unused"))
+        }
+    }
+
+    #[async_trait]
+    impl DbConnection for HungConnection {
+        async fn execute(&mut self, _sql: &str, cancel: CancellationToken) -> Result<ExecStream> {
+            let ignore_cancel = self.ignore_cancel;
+            Ok(Box::pin(stream::unfold(cancel, move |token| async move {
+                if ignore_cancel {
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                } else {
+                    token.cancelled().await;
+                    None
+                }
+            })))
+        }
+
+        fn cancel_handle(&self) -> CancelHandle {
+            let cancelled = Arc::clone(&self.cancelled);
+            let hang = self.hang_cancel_handle;
+            Arc::new(move || {
+                let cancelled = Arc::clone(&cancelled);
+                Box::pin(async move {
+                    cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if hang {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                })
+            })
+        }
+
+        async fn set_read_only(&mut self, _on: bool) -> Result<()> {
+            Ok(())
+        }
+        async fn set_statement_timeout(&mut self, _milliseconds: u32) -> Result<()> {
+            Ok(())
+        }
+        async fn begin(&mut self) -> Result<()> {
+            if self.hang_begin {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+        async fn commit(&mut self) -> Result<()> {
+            Ok(())
+        }
+        async fn rollback(&mut self) -> Result<()> {
+            Ok(())
+        }
+        async fn server_info(&mut self) -> Result<ServerInfo> {
+            Ok(ServerInfo {
+                version: "Hung 1".into(),
+                database: "db".into(),
+                schema: Some("public".into()),
+                user: "user".into(),
+            })
+        }
+        async fn ping(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn run_batch_enforces_statement_timeout_and_cancels_hung_stream() {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let core = Core::new(
+            [Arc::new(HungDriver {
+                hang_begin: false,
+                ignore_cancel: false,
+                hang_cancel_handle: false,
+                cancelled: Arc::clone(&cancelled),
+            }) as Arc<dyn Driver>],
+            Limits {
+                timeout_ms: 80,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let session = core
+            .open_session(&test_profile(DbKind::Postgres), &Secret::new("s".into()))
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let err = core
+            .run_batch(session, "SELECT 1", 10, None)
+            .await
+            .expect_err("must time out");
+        assert!(matches!(err, CoreError::Timeout), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn run_batch_enforces_statement_timeout_on_hung_begin() {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let core = Core::new(
+            [Arc::new(HungDriver {
+                hang_begin: true,
+                ignore_cancel: false,
+                hang_cancel_handle: false,
+                cancelled,
+            }) as Arc<dyn Driver>],
+            Limits {
+                timeout_ms: 80,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let session = core
+            .open_session(&test_profile(DbKind::Postgres), &Secret::new("s".into()))
+            .await
+            .unwrap();
+        core.set_manual_transactions(session, true).await.unwrap();
+        let started = std::time::Instant::now();
+        let err = core
+            .run_batch(session, "SELECT 1", 10, None)
+            .await
+            .expect_err("must time out on begin");
+        assert!(matches!(err, CoreError::Timeout), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(matches!(
+            core.run_batch(session, "SELECT 1", 10, None).await,
+            Err(CoreError::Connect { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn run_batch_times_out_even_when_cancel_and_drain_stall() {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let core = Core::new(
+            [Arc::new(HungDriver {
+                hang_begin: false,
+                ignore_cancel: true,
+                hang_cancel_handle: true,
+                cancelled: Arc::clone(&cancelled),
+            }) as Arc<dyn Driver>],
+            Limits {
+                timeout_ms: 80,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let session = core
+            .open_session(&test_profile(DbKind::Postgres), &Secret::new("s".into()))
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let err = core
+            .run_batch(session, "SELECT 1", 10, None)
+            .await
+            .expect_err("must time out despite stalled cancel");
+        assert!(matches!(err, CoreError::Timeout), "{err:?}");
+        assert!(started.elapsed() < DRAIN_TIMEOUT + Duration::from_secs(1));
+        assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(matches!(
+            core.run_batch(session, "SELECT 1", 10, None).await,
+            Err(CoreError::Connect { .. })
+        ));
     }
 }

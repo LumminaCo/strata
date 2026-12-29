@@ -118,16 +118,33 @@ struct Connection {
 
 impl Connection {
     async fn command(&mut self, sql: &str) -> Result<()> {
+        let limit = self.deadline.map_or(Duration::from_secs(10), |duration| {
+            duration.max(Duration::from_secs(5))
+        });
+        self.command_with_timeout(sql, limit).await
+    }
+
+    async fn command_with_timeout(&mut self, sql: &str, limit: Duration) -> Result<()> {
         let mut client = self.client.lock().await;
-        ensure_client(&mut client, &self.config)
-            .await?
-            .simple_query(sql)
-            .await
-            .map_err(query_error)?
-            .into_results()
-            .await
-            .map_err(query_error)?;
-        Ok(())
+        let conn = ensure_client(&mut client, &self.config).await?;
+        let outcome = tokio::time::timeout(limit, async {
+            conn.simple_query(sql)
+                .await
+                .map_err(query_error)?
+                .into_results()
+                .await
+                .map_err(query_error)?;
+            Ok(())
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                client.take();
+                self.reset.store(true, Ordering::Release);
+                Err(CoreError::Timeout)
+            }
+        }
     }
 }
 
@@ -141,7 +158,13 @@ impl DbConnection for Connection {
     }
 
     async fn reset_session(&mut self) -> Result<()> {
-        self.command("SET XACT_ABORT OFF").await
+        if self.client.lock().await.is_none() {
+            return Err(CoreError::Connect {
+                message: "The SQL Server connection was reset".into(),
+            });
+        }
+        self.command_with_timeout("SET XACT_ABORT OFF", Duration::from_secs(3))
+            .await
     }
 
     async fn execute(&mut self, sql: &str, cancel: CancellationToken) -> Result<ExecStream> {
@@ -254,8 +277,14 @@ impl DbConnection for Connection {
         self.command("COMMIT TRANSACTION").await
     }
     async fn rollback(&mut self) -> Result<()> {
-        self.command("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
-            .await
+        if self.client.lock().await.is_none() {
+            return Ok(());
+        }
+        self.command_with_timeout(
+            "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION",
+            Duration::from_secs(3),
+        )
+        .await
     }
 
     async fn server_info(&mut self) -> Result<ServerInfo> {
@@ -284,7 +313,8 @@ impl DbConnection for Connection {
     }
 
     async fn ping(&mut self) -> Result<()> {
-        self.command("SELECT 1").await
+        self.command_with_timeout("SELECT 1", Duration::from_secs(5))
+            .await
     }
     fn is_closed(&self) -> bool {
         false

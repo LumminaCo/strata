@@ -253,7 +253,9 @@ func (s *bridge) call(method string, p params) (any, error) {
 		}
 		ctx, finish := c.withTimeout(p.Timeout, 10*time.Second)
 		defer finish()
-		tx, err := c.conn.BeginTx(ctx, nil)
+		// Keep the transaction context alive after begin returns; database/sql
+		// rolls back the transaction if the BeginTx context is cancelled.
+		tx, err := c.conn.BeginTx(context.Background(), nil)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

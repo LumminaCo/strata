@@ -5,7 +5,7 @@ mod session;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub use async_trait::async_trait;
-use futures_util::Stream;
+pub use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ts_rs::TS;

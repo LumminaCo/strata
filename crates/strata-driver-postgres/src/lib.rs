@@ -51,6 +51,7 @@ impl Driver for Postgres {
             notices,
             task,
             read_only: false,
+            timeout_ms: 0,
         }))
     }
 
@@ -86,6 +87,8 @@ fn config(profile: &Profile, secret: &Secret) -> Config {
         .application_name("Strata")
         .options("-c DateStyle=ISO,YMD -c bytea_output=hex -c standard_conforming_strings=on")
         .connect_timeout(CONNECT_TIMEOUT)
+        .keepalives(true)
+        .keepalives_idle(Duration::from_secs(30))
         .ssl_mode(match profile.tls.mode {
             TlsMode::Disable => SslMode::Disable,
             TlsMode::Prefer => SslMode::Prefer,
@@ -100,6 +103,7 @@ struct PostgresConnection {
     notices: broadcast::Sender<(String, String)>,
     task: JoinHandle<()>,
     read_only: bool,
+    timeout_ms: u32,
 }
 
 impl Drop for PostgresConnection {
@@ -130,21 +134,31 @@ impl DbConnection for PostgresConnection {
         let sql = sql.to_owned();
         let mut notices = self.notices.subscribe();
         let read_only = self.read_only;
+        let timeout_ms = self.timeout_ms;
         let stream = async_stream::try_stream! {
             if cancel.is_cancelled() { Err(CoreError::Cancelled)?; }
-            // Reapply this default so a read can never carry a relaxed setting
-            // forward into the next query on a read-only profile.
+            // Reapply these defaults so a read or pooled transaction can never lose
+            // read-only protection or statement_timeout.
             if read_only {
                 client.batch_execute("SET default_transaction_read_only = on").await.map_err(query_error)?;
+            }
+            if timeout_ms > 0 {
+                client
+                    .batch_execute(&format!("SET statement_timeout = {timeout_ms}"))
+                    .await
+                    .map_err(|error| error_at_with_context(error, "", timeout_ms, cancel.is_cancelled()))?;
             }
             let prepared = match client.prepare(&sql).await {
                 Ok(statement) => Some(values::columns(&client, statement.columns()).await.map_err(query_error)?),
                 Err(error) if error.code().is_some_and(|code| code.code() != "42601"
                     && code.code() != "57014" && code.code() != "25P02") => None,
-                Err(error) => Err(error_at(error, &sql))?,
+                Err(error) => Err(error_at_with_context(error, &sql, timeout_ms, cancel.is_cancelled()))?,
             };
             if cancel.is_cancelled() { Err(CoreError::Cancelled)?; }
-            let rows = client.simple_query_raw(&sql).await.map_err(|error| error_at(error, &sql))?;
+            let rows = client
+                .simple_query_raw(&sql)
+                .await
+                .map_err(|error| error_at_with_context(error, &sql, timeout_ms, cancel.is_cancelled()))?;
             let mut rows = std::pin::pin!(rows);
             let mut columns = Vec::new();
             let mut started = false;
@@ -152,7 +166,7 @@ impl DbConnection for PostgresConnection {
                 for event in drain_notices(&mut notices) {
                     yield event;
                 }
-                match item.map_err(|error| error_at(error, &sql))? {
+                match item.map_err(|error| error_at_with_context(error, &sql, timeout_ms, cancel.is_cancelled()))? {
                     SimpleQueryMessage::RowDescription(description) => {
                         columns = values::describe(&description, prepared.as_deref());
                         started = true;
@@ -214,7 +228,9 @@ impl DbConnection for PostgresConnection {
             )
             .await
             .map(|_| ())
-            .map_err(query_error)
+            .map_err(query_error)?;
+        self.timeout_ms = milliseconds;
+        Ok(())
     }
 
     async fn begin(&mut self) -> Result<()> {
@@ -333,17 +349,31 @@ fn connection_error(error: tokio_postgres::Error) -> CoreError {
 }
 
 pub(crate) fn query_error(error: tokio_postgres::Error) -> CoreError {
-    error_at(error, "")
+    error_at_with_context(error, "", 0, false)
 }
 
-fn error_at(error: tokio_postgres::Error, sql: &str) -> CoreError {
+fn classify_query_canceled(message: &str, timeout_ms: u32, cancelled: bool) -> CoreError {
+    let message = message.to_ascii_lowercase();
+    if message.contains("statement timeout") || message.contains("lock timeout") {
+        CoreError::Timeout
+    } else if message.contains("user request") {
+        CoreError::Cancelled
+    } else if timeout_ms > 0 && !cancelled {
+        CoreError::Timeout
+    } else {
+        CoreError::Cancelled
+    }
+}
+
+fn error_at_with_context(
+    error: tokio_postgres::Error,
+    sql: &str,
+    timeout_ms: u32,
+    cancelled: bool,
+) -> CoreError {
     if let Some(db) = error.as_db_error() {
         if db.code().code() == "57014" {
-            return if db.message().contains("statement timeout") {
-                CoreError::Timeout
-            } else {
-                CoreError::Cancelled
-            };
+            return classify_query_canceled(db.message(), timeout_ms, cancelled);
         }
         let position = match db.position() {
             Some(tokio_postgres::error::ErrorPosition::Original(offset)) if !sql.is_empty() => {
@@ -367,4 +397,38 @@ fn error_at(error: tokio_postgres::Error, sql: &str) -> CoreError {
         };
     }
     connection_error(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_query_canceled;
+    use strata_core::CoreError;
+
+    #[test]
+    fn classifies_localized_postgres_timeouts_and_cancellations() {
+        assert!(matches!(
+            classify_query_canceled("canceling statement due to statement timeout", 0, false),
+            CoreError::Timeout
+        ));
+        assert!(matches!(
+            classify_query_canceled(
+                "cancelando la sentencia debido a tiempo de espera de la sentencia",
+                5_000,
+                false
+            ),
+            CoreError::Timeout
+        ));
+        assert!(matches!(
+            classify_query_canceled("canceling statement due to user request", 5_000, false),
+            CoreError::Cancelled
+        ));
+        assert!(matches!(
+            classify_query_canceled(
+                "cancelando la sentencia debido a una petición del usuario",
+                5_000,
+                true
+            ),
+            CoreError::Cancelled
+        ));
+    }
 }

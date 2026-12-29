@@ -265,7 +265,13 @@ impl DbConnection for Session {
             .map(|_| ())
     }
     async fn begin(&mut self) -> Result<()> {
-        self.command("begin").await
+        self.bridge
+            .rpc::<Value>(
+                "begin",
+                json!({"conn_id": self.id, "timeout_ms": self.timeout}),
+            )
+            .await
+            .map(|_| ())
     }
     async fn commit(&mut self) -> Result<()> {
         self.command("commit").await

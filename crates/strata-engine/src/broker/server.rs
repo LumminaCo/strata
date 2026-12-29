@@ -212,28 +212,56 @@ impl Broker {
             permit = timeout(Duration::from_millis(wait.into()), pool.permits.acquire()) =>
                 permit.map_err(|_| CoreError::Timeout)?.map_err(|_| CoreError::Cancelled)?,
         };
-        let mut physical = self.checkout(&pool, &p, secret).await?;
+        let mut physical = tokio::select! {
+            biased;
+            _ = io.peek(&mut byte) => return Ok(()),
+            physical = self.checkout(&pool, &p, secret) => physical?,
+        };
         let mut disconnected = false;
+        let setup_timeout = if settings.timeout > 0 {
+            Duration::from_millis(u64::from(settings.timeout).max(5_000))
+        } else {
+            Duration::from_secs(10)
+        };
         let outcome: Result<()> = async {
-            let conn = &mut *physical.db;
-            conn.set_read_only(p.read_only).await?;
-            conn.set_statement_timeout(settings.timeout).await?;
-            let restore_schema = if p.kind == DbKind::Oracle && settings.schema.is_some() {
-                conn.server_info().await?.schema
-            } else {
-                None
+            let restore_schema = tokio::select! {
+                biased;
+                _ = io.peek(&mut byte) => {
+                    disconnected = true;
+                    physical.reusable = false;
+                    return Ok(());
+                }
+                setup = timeout(setup_timeout, async {
+                    let conn = &mut *physical.db;
+                    conn.set_read_only(p.read_only).await?;
+                    conn.set_statement_timeout(settings.timeout).await?;
+                    let restore_schema = if p.kind == DbKind::Oracle && settings.schema.is_some() {
+                        conn.server_info().await?.schema
+                    } else {
+                        None
+                    };
+                    if let Some(schema) = &settings.schema {
+                        conn.set_schema(schema).await?;
+                    }
+                    if settings.output {
+                        conn.set_dbms_output(true).await?;
+                        physical.reusable = false;
+                    }
+                    if settings.explain {
+                        conn.set_explain(true).await?;
+                        physical.reusable = false;
+                    }
+                    Ok::<_, CoreError>(restore_schema)
+                }) => {
+                    match setup {
+                        Ok(result) => result?,
+                        Err(_) => {
+                            physical.reusable = false;
+                            return Err(CoreError::Timeout);
+                        }
+                    }
+                }
             };
-            if let Some(schema) = &settings.schema {
-                conn.set_schema(schema).await?;
-            }
-            if settings.output {
-                conn.set_dbms_output(true).await?;
-                physical.reusable = false;
-            }
-            if settings.explain {
-                conn.set_explain(true).await?;
-                physical.reusable = false;
-            }
             let mut transaction = false;
             loop {
                 let begin = matches!(op, Op::Begin);
@@ -250,7 +278,7 @@ impl Broker {
                         physical.reusable = false;
                         return Ok(());
                     },
-                    result = physical.run(&p, op) => result,
+                    result = physical.run(&p, op, settings.timeout) => result,
                 };
                 if result.is_err() {
                     physical.reusable = false;
@@ -272,7 +300,10 @@ impl Broker {
             if physical.reusable
                 && let Some(schema) = restore_schema
             {
-                physical.reusable = physical.db.set_schema(&schema).await.is_ok();
+                physical.reusable =
+                    timeout(Duration::from_secs(3), physical.db.set_schema(&schema))
+                        .await
+                        .is_ok_and(|r| r.is_ok());
             }
             Ok(())
         }
@@ -280,24 +311,32 @@ impl Broker {
         if outcome.is_ok()
             && !disconnected
             && physical.reusable
-            && physical.db.reset_session().await.is_ok()
+            && timeout(Duration::from_secs(3), physical.db.reset_session())
+                .await
+                .is_ok_and(|r| r.is_ok())
         {
             physical.last_used = Instant::now();
             pool.idle.lock().await.push(physical);
         } else {
-            physical.db.close().await;
+            let _ = timeout(Duration::from_secs(3), physical.db.close()).await;
         }
         outcome
     }
 }
 
 impl Physical {
-    async fn run(&mut self, p: &Profile, op: Op) -> Reply {
+    async fn run(&mut self, p: &Profile, op: Op, timeout_ms: u32) -> Reply {
         let conn = &mut *self.db;
         match op {
             Op::Begin => encode(conn.begin().await?),
             Op::Finish(true) => encode(conn.commit().await?),
-            Op::Finish(false) => encode(conn.rollback().await?),
+            Op::Finish(false) => match timeout(Duration::from_secs(3), conn.rollback()).await {
+                Ok(result) => encode(result?),
+                Err(_) => {
+                    self.reusable = false;
+                    Err(CoreError::Timeout)
+                }
+            },
             Op::Ping => encode(conn.ping().await?),
             Op::Info => encode(conn.server_info().await?),
             Op::Path => encode(conn.resolution_path().await?),
@@ -335,11 +374,47 @@ impl Physical {
                 // Detach a bounded result from the physical session. A tab can
                 // fetch its remaining pages after another client has used it.
                 let token = CancellationToken::new();
-                let mut stream = conn.execute(&sql, token.clone()).await?;
+                let deadline = (timeout_ms > 0).then(|| {
+                    tokio::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms))
+                });
+                let sleep = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+                tokio::pin!(sleep);
+                let mut stream = tokio::select! {
+                    biased;
+                    () = &mut sleep => {
+                        token.cancel();
+                        self.reusable = false;
+                        return Err(CoreError::Timeout);
+                    }
+                    stream = conn.execute(&sql, token.clone()) => stream?,
+                };
                 let mut events = Vec::new();
                 let mut rows = 0;
                 let mut bytes = 0;
-                while let Some(event) = stream.next().await {
+                loop {
+                    let next = tokio::select! {
+                        biased;
+                        () = &mut sleep => {
+                            token.cancel();
+                            let cancel = conn.cancel_handle();
+                            let _ = timeout(Duration::from_secs(2), async {
+                                let _ = cancel().await;
+                                while stream.next().await.is_some() {}
+                            })
+                            .await;
+                            self.reusable = false;
+                            return Err(CoreError::Timeout);
+                        }
+                        item = stream.next() => item,
+                    };
+                    let Some(event) = next else {
+                        break;
+                    };
                     let event = event?;
                     if matches!(event, ExecEvent::Row(_)) {
                         rows += 1;
@@ -347,6 +422,14 @@ impl Physical {
                     let value = encode(event)?;
                     bytes += value.to_string().len() + 1;
                     if bytes > MAX_FRAME - 1024 {
+                        token.cancel();
+                        let cancel = conn.cancel_handle();
+                        let _ = timeout(Duration::from_secs(2), async {
+                            let _ = cancel().await;
+                            while stream.next().await.is_some() {}
+                        })
+                        .await;
+                        self.reusable = false;
                         return Err(CoreError::config(
                             "Broker result exceeds 64 MiB. Narrow the query or use an independent session",
                         ));
@@ -354,7 +437,12 @@ impl Physical {
                     events.push(value);
                     if rows >= cap.clamp(1, 200_000) {
                         token.cancel();
-                        let _ = timeout(Duration::from_secs(2), conn.cancel_handle()()).await;
+                        let cancel = conn.cancel_handle();
+                        let _ = timeout(Duration::from_secs(2), async {
+                            let _ = cancel().await;
+                            while stream.next().await.is_some() {}
+                        })
+                        .await;
                         self.reusable = false;
                         break;
                     }
@@ -362,5 +450,120 @@ impl Physical {
                 Ok(serde_json::Value::Array(events))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use futures_util::stream;
+    use strata_core::{
+        AgentAccess, CancelHandle, DriverOptions, Environment, ExecStream, ServerInfo, Tls,
+        async_trait,
+    };
+
+    use super::*;
+
+    struct HungConn {
+        cancelled: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl DbConnection for HungConn {
+        async fn execute(&mut self, _sql: &str, cancel: CancellationToken) -> Result<ExecStream> {
+            Ok(Box::pin(stream::unfold(cancel, |token| async move {
+                token.cancelled().await;
+                None
+            })))
+        }
+
+        fn cancel_handle(&self) -> CancelHandle {
+            let cancelled = Arc::clone(&self.cancelled);
+            Arc::new(move || {
+                let cancelled = Arc::clone(&cancelled);
+                Box::pin(async move {
+                    cancelled.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+        }
+
+        async fn set_read_only(&mut self, _on: bool) -> Result<()> {
+            Ok(())
+        }
+        async fn set_statement_timeout(&mut self, _milliseconds: u32) -> Result<()> {
+            Ok(())
+        }
+        async fn begin(&mut self) -> Result<()> {
+            Ok(())
+        }
+        async fn commit(&mut self) -> Result<()> {
+            Ok(())
+        }
+        async fn rollback(&mut self) -> Result<()> {
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+        async fn server_info(&mut self) -> Result<ServerInfo> {
+            Ok(ServerInfo {
+                version: "Hung".into(),
+                database: "db".into(),
+                schema: Some("public".into()),
+                user: "user".into(),
+            })
+        }
+        async fn ping(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    fn test_profile() -> Profile {
+        Profile {
+            id: Uuid::now_v7(),
+            name: "shared".into(),
+            kind: DbKind::Postgres,
+            env: Environment::Dev,
+            color: None,
+            folder: None,
+            host: "localhost".into(),
+            port: 5432,
+            database: "db".into(),
+            user: "user".into(),
+            secret: "env:UNUSED".into(),
+            read_only: true,
+            agent_access: AgentAccess::Read,
+            allow_agent_ddl: false,
+            tls: Tls::default(),
+            options: DriverOptions {
+                session_mode: SessionMode::Shared,
+                ..DriverOptions::default()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn physical_execute_enforces_timeout_and_marks_unreusable() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut physical = Physical {
+            db: Box::new(HungConn {
+                cancelled: Arc::clone(&cancelled),
+            }),
+            target: serde_json::Value::Null,
+            secret: Secret::new("s".into()),
+            last_used: Instant::now(),
+            reusable: true,
+        };
+        let started = Instant::now();
+        let result = physical
+            .run(&test_profile(), Op::Execute("SELECT 1".into(), 10), 80)
+            .await;
+        assert!(matches!(result, Err(CoreError::Timeout)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert!(!physical.reusable);
     }
 }

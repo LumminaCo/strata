@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -146,4 +149,95 @@ func TestCloseInterruptsActiveContextBeforeLocking(t *testing.T) {
 	}
 	c.mu.Unlock()
 	<-done
+}
+
+type stubConnector struct{}
+
+func (stubConnector) Connect(context.Context) (driver.Conn, error) { return &stubConn{}, nil }
+func (stubConnector) Driver() driver.Driver                        { return nil }
+
+type stubConn struct{}
+
+func (c *stubConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c *stubConn) Close() error                        { return nil }
+func (c *stubConn) Begin() (driver.Tx, error)           { return &stubTx{}, nil }
+func (c *stubConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	return &stubTx{}, nil
+}
+func (c *stubConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	return driver.RowsAffected(0), nil
+}
+func (c *stubConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return &stubRows{}, nil
+}
+
+type stubTx struct{}
+
+func (*stubTx) Commit() error   { return nil }
+func (*stubTx) Rollback() error { return nil }
+
+type stubRows struct{ yielded bool }
+
+func (*stubRows) Columns() []string { return []string{"ID"} }
+func (*stubRows) Close() error      { return nil }
+func (r *stubRows) Next(dest []driver.Value) error {
+	if r.yielded {
+		return io.EOF
+	}
+	r.yielded = true
+	dest[0] = int64(1)
+	return nil
+}
+
+func TestBeginKeepsTransactionAliveForSubsequentExecute(t *testing.T) {
+	db := sql.OpenDB(stubConnector{})
+	defer db.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatalf("open stub conn: %v", err)
+	}
+	defer conn.Close()
+
+	b := bridge{connections: map[uint64]*connection{
+		11: {db: db, conn: conn, readOnly: true},
+	}}
+
+	begin := b.handle(request{
+		ID:     60,
+		Method: "begin",
+		Params: json.RawMessage(`{"conn_id":11,"timeout_ms":5000}`),
+	})
+	if begin.Error != nil || begin.Result != true {
+		t.Fatalf("begin failed: %+v", begin)
+	}
+
+	exec := b.handle(request{
+		ID:     61,
+		Method: "execute",
+		Params: json.RawMessage(`{"conn_id":11,"sql":"SELECT 1 FROM dual","returns_rows":true,"timeout_ms":5000}`),
+	})
+	if exec.Error != nil {
+		t.Fatalf("execute after begin failed (transaction was prematurely cancelled): %+v", exec.Error)
+	}
+	result := exec.Result.(executeResult)
+	fetch := b.handle(request{
+		ID:     62,
+		Method: "fetch",
+		Params: json.RawMessage(`{"conn_id":11,"query_id":1,"n":10}`),
+	})
+	if fetch.Error != nil {
+		t.Fatalf("fetch failed: %+v", fetch.Error)
+	}
+	if result.Query != 1 || len(fetch.Result.(page).Rows) != 1 {
+		t.Fatalf("unexpected execute/fetch result: exec=%+v fetch=%+v", result, fetch.Result)
+	}
+
+	rollback := b.handle(request{
+		ID:     63,
+		Method: "rollback",
+		Params: json.RawMessage(`{"conn_id":11}`),
+	})
+	if rollback.Error != nil || rollback.Result != true {
+		t.Fatalf("rollback failed: %+v", rollback)
+	}
 }
